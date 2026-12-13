@@ -1,4 +1,4 @@
-"""Implementation of ``ai-sdlc evidence``."""
+"""Implementation of ``evidence-harness evidence``."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from .closeout import task_revision, verification_hash
 from .constants import (
     AGENT_WORKSET_FILENAME,
     EVIDENCE_REPORT_FILENAME,
@@ -19,23 +20,16 @@ from .constants import (
     TEST_CONTRACT_REVIEW_FILENAME,
 )
 from .files import read_text, resolve_under_root, write_text
-from .manifest import load_manifest, sha256_file
+from .manifest import is_human_owned_task_source, load_manifest, sha256_file
 from .redact import redact_text
+from .task_guidance import TEST_CONTRACT_FILENAME, TODO_RE, has_unresolved_todos, test_contract_plan_text
+from .validation import UNRESOLVED_CHECK_WARNING, VerificationRecords, inspect_verification_records
 
 
 TASK_SLUG_RE = re.compile(TASK_SLUG_PATTERN)
-TODO_RE = re.compile(r"\b(?:todo|tbd|fixme)\b", re.IGNORECASE)
 FINDING_LINE_RE = re.compile(r"^\s*-?\s*(blocker|warning):\s+(.+?)\s*$", re.IGNORECASE)
 ENV_LINE_RE = re.compile(
     r"^\s*(?:export\s+|\$env:)?[A-Z_][A-Z0-9_]{1,}\s*=",
-    re.IGNORECASE,
-)
-TEST_COMMAND_RE = re.compile(
-    r"\b(pytest|unittest|tox|nox|coverage|npm\s+test|npm\s+run\s+test|yarn\s+test|pnpm\s+test|cargo\s+test|go\s+test|dotnet\s+test|mvn\s+test|gradle\s+test)\b",
-    re.IGNORECASE,
-)
-TEST_RESULT_RE = re.compile(
-    r"\b(test result|tests? passed|tests? failed|passed in|failed in|exit code|return code|returncode|successfully ran)\b",
     re.IGNORECASE,
 )
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
@@ -101,6 +95,7 @@ class SectionEvidence:
     state: str
     text: str
     aliases: tuple[str, ...]
+    heading_line: int | None = None
 
     @property
     def substantive(self) -> bool:
@@ -133,7 +128,7 @@ def _validate_task_slug(slug: str) -> None:
     if "\x00" in slug:
         raise ValueError("Task slug contains an unsafe NUL character.")
     if TASK_SLUG_RE.fullmatch(slug) is None:
-        raise ValueError("Task slug is unsafe. Use the safe slug created by `ai-sdlc task start`.")
+        raise ValueError("Task slug is unsafe. Use the safe slug created by `evidence-harness task start`.")
 
 
 def _load_manifest_entries(root: Path) -> dict[str, dict[str, Any]]:
@@ -193,9 +188,14 @@ def _line_is_placeholder(line: str) -> bool:
 def _readiness_state(text: str) -> str:
     if not text.strip():
         return "empty"
-    if not any(not _line_is_placeholder(line) for line in text.splitlines()):
+    if not evidence_content_lines(text):
         return "TODO-only"
     return "substantive"
+
+
+def evidence_content_lines(text: str) -> list[str]:
+    """Keep substantive lines for a bounded evidence excerpt."""
+    return [line for line in text.splitlines() if not _line_is_placeholder(line)]
 
 
 def _read_artifact(root: Path, relative_path: PurePosixPath, filename: str) -> ArtifactStatus:
@@ -224,7 +224,8 @@ def _read_artifact(root: Path, relative_path: PurePosixPath, filename: str) -> A
             message=f"unreadable: {exc}",
             text="",
         )
-    state = _readiness_state(text)
+    readiness_text = test_contract_plan_text(text) if filename == TEST_CONTRACT_FILENAME else text
+    state = _readiness_state(readiness_text)
     return ArtifactStatus(filename, relative_path, present=True, readable=True, state=state, message=state, text=text)
 
 
@@ -278,7 +279,7 @@ def _normalize_heading(text: str) -> str:
     return re.sub(r"\s+", " ", text.strip().lower())
 
 
-def _section_text(text: str, aliases: tuple[str, ...]) -> str:
+def _section_text(text: str, aliases: tuple[str, ...]) -> tuple[str, int | None]:
     alias_set = {_normalize_heading(alias) for alias in aliases}
     lines = text.splitlines()
     for index, line in enumerate(lines):
@@ -297,7 +298,7 @@ def _section_text(text: str, aliases: tuple[str, ...]) -> str:
                 break
         section_lines = lines[start:end]
         if start_level != 1:
-            return "\n".join(section_lines).strip()
+            return "\n".join(section_lines).strip(), index + 1
 
         direct_lines: list[str] = []
         for section_line in section_lines:
@@ -306,8 +307,8 @@ def _section_text(text: str, aliases: tuple[str, ...]) -> str:
             direct_lines.append(section_line)
         direct_text = "\n".join(direct_lines).strip()
         if direct_text:
-            return direct_text
-    return ""
+            return direct_text, index + 1
+    return "", None
 
 
 def _section_evidence(item: ArtifactStatus, label: str, aliases: tuple[str, ...]) -> SectionEvidence:
@@ -315,16 +316,22 @@ def _section_evidence(item: ArtifactStatus, label: str, aliases: tuple[str, ...]
         return SectionEvidence(label, item.filename, "missing artifact", "", aliases)
     if not item.readable:
         return SectionEvidence(label, item.filename, "unreadable artifact", "", aliases)
-    text = _section_text(item.text, aliases)
+    text, heading_line = _section_text(item.text, aliases)
     if not text:
-        return SectionEvidence(label, item.filename, "missing section", "", aliases)
-    return SectionEvidence(label, item.filename, _readiness_state(text), text, aliases)
+        return SectionEvidence(label, item.filename, "missing section", "", aliases, heading_line)
+    return SectionEvidence(label, item.filename, _readiness_state(text), text, aliases, heading_line)
 
 
-def _first_substantive_section(*sections: SectionEvidence) -> SectionEvidence:
+def _first_substantive_section(
+    *sections: SectionEvidence, show_placeholders: bool = False
+) -> SectionEvidence:
     for section in sections:
         if section.substantive:
             return section
+    if show_placeholders:
+        # An existing heading gives the developer a place to write. Otherwise,
+        # verification.md is the expected home for these checks and results.
+        return next((section for section in sections if section.heading_line is not None), sections[-1])
     for section in sections:
         if section.state not in {"missing section", "missing artifact"}:
             return section
@@ -352,17 +359,6 @@ def _render_section_excerpt(section: SectionEvidence) -> list[str]:
     ]
 
 
-def _verification_command_status(verification: ArtifactStatus) -> str:
-    if not verification.readable:
-        return "missing"
-    return "present" if TEST_COMMAND_RE.search(verification.text) else "missing"
-
-
-def _test_result_status(evidence: ArtifactStatus, verification: ArtifactStatus) -> str:
-    text = "\n".join(item.text for item in (evidence, verification) if item.readable)
-    return "present" if TEST_RESULT_RE.search(text) else "missing"
-
-
 def _combined_readable_text(*items: ArtifactStatus) -> str:
     return "\n".join(item.text for item in items if item.readable)
 
@@ -378,7 +374,10 @@ def _contains_none_or_not_applicable(text: str) -> bool:
     return bool(re.search(r"\b(none|not applicable|n/a)\b", text, re.IGNORECASE))
 
 
-def _trace_sections(by_name: dict[str, ArtifactStatus]) -> dict[str, SectionEvidence]:
+def evidence_trace_sections(
+    by_name: dict[str, ArtifactStatus], *, show_placeholders: bool = False
+) -> dict[str, SectionEvidence]:
+    """Extract the same task-record sections for evidence and review summaries."""
     evidence = by_name["evidence.md"]
     verification = by_name["verification.md"]
     acceptance = by_name["acceptance.md"]
@@ -401,7 +400,7 @@ def _trace_sections(by_name: dict[str, ArtifactStatus]) -> dict[str, SectionEvid
     verification_commands = _section_evidence(
         verification,
         "Verification commands",
-        ("Commands And Checks Run", "Commands And Tests To Run", "Commands And Tests To Run Later", "Verification Commands", "Commands", "Tests"),
+        ("Commands And Checks Run", "Verification Commands", "Commands", "Tests"),
     )
     evidence_results = _section_evidence(
         evidence,
@@ -449,13 +448,18 @@ def _trace_sections(by_name: dict[str, ArtifactStatus]) -> dict[str, SectionEvid
             "Commands not run and why",
             ("Commands Not Run And Why", "Not Run / Why", "Not Run And Why"),
         ),
+        show_placeholders=show_placeholders,
     )
 
     return {
         "what_changed": final_evidence,
         "artifacts_updated": generated_artifacts,
-        "tests_run": _first_substantive_section(evidence_tests, verification_commands),
-        "results": _first_substantive_section(evidence_results, verification_results),
+        "tests_run": _first_substantive_section(
+            evidence_tests, verification_commands, show_placeholders=show_placeholders
+        ),
+        "results": _first_substantive_section(
+            evidence_results, verification_results, show_placeholders=show_placeholders
+        ),
         "gaps_risks": known_gaps,
         "references": references,
         "requirements": requirements,
@@ -470,7 +474,7 @@ def _todo_sources(task_artifacts: list[ArtifactStatus], readiness_artifacts: lis
     for item in (*task_artifacts, *readiness_artifacts):
         if item.filename == EVIDENCE_REPORT_FILENAME or not item.readable:
             continue
-        if TODO_RE.search(item.text):
+        if has_unresolved_todos(item.filename, item.text):
             sources.append(item.filename)
     return sources
 
@@ -515,13 +519,17 @@ def _manifest_task_entries(root: Path, slug: str, entries: dict[str, dict[str, A
             task_entries.append(ManifestTaskEntry(path_text, f"unreadable: {exc}", "not checked"))
             continue
         entry = entries[path_text]
-        if entry.get("hash_algorithm") == "sha256" and entry.get("sha256"):
-            hash_status = "clean" if sha256_file(target) == entry["sha256"] else "hash drift"
-        elif entry.get("hash_algorithm") == "sha256":
-            hash_status = "missing hash"
-        else:
+        editable_source = is_human_owned_task_source(path_text)
+        if entry.get("hash_algorithm") != "sha256":
             hash_status = "not hashed"
-        task_entries.append(ManifestTaskEntry(path_text, "present and readable", hash_status))
+        elif not entry.get("sha256"):
+            hash_status = "missing hash"
+        elif editable_source:
+            hash_status = "not checked"
+        else:
+            hash_status = "clean" if sha256_file(target) == entry["sha256"] else "hash drift"
+        status = "present and readable (editable source)" if editable_source else "present and readable"
+        task_entries.append(ManifestTaskEntry(path_text, status, hash_status))
     return task_entries
 
 
@@ -529,8 +537,7 @@ def _build_findings(
     *,
     evidence: ArtifactStatus,
     verification: ArtifactStatus,
-    verification_command: str,
-    test_result_evidence: str,
+    verification_records: VerificationRecords,
     trace_sections: dict[str, SectionEvidence],
     todo_sources: list[str],
     readiness_artifacts: list[ArtifactStatus],
@@ -591,10 +598,14 @@ def _build_findings(
     if not trace_sections["references"].substantive:
         findings.append(Finding("warning", f"references or supporting artifacts are {_status_label(trace_sections['references'])}."))
 
-    if verification_command == "missing":
+    if verification_records.check_status == "missing":
         findings.append(Finding("warning", "no verification command recorded."))
-    if test_result_evidence == "missing":
+    if verification_records.result_status == "missing":
         findings.append(Finding("warning", "no test result evidence recorded."))
+    if verification_records.failed:
+        findings.append(Finding("warning", "a recorded verification check failed and requires review."))
+    if verification_records.unresolved:
+        findings.append(Finding("warning", UNRESOLVED_CHECK_WARNING))
     if _has_unrationalized_not_run_text(evidence, verification):
         findings.append(Finding("warning", "not-run or skipped commands are recorded without rationale."))
     if todo_sources:
@@ -650,7 +661,7 @@ def _recommended_actions(findings: list[Finding]) -> list[str]:
     if any("TODO" in message for message in messages):
         actions.append("Resolve or explicitly carry forward unresolved TODOs before relying on this report for review.")
     if any("manifest-managed" in message for message in messages):
-        actions.append("Run ai-sdlc verify and resolve protected artifact drift before final review.")
+        actions.append("Run evidence-harness verify and resolve protected artifact drift before final review.")
     if not actions:
         actions.append("Review the recorded evidence, verification notes, and readiness reports before accepting the implementation.")
     return actions
@@ -685,6 +696,7 @@ def _render_report(
     }
     lines = [
         "# Evidence Report",
+        f"<!-- Verification SHA-256: {verification_hash(verification.text)} -->",
         "",
         "## Summary",
         "",
@@ -783,7 +795,7 @@ def _render_report(
 def run_evidence(root: Path, task_slug: str, *, dry_run: bool = False, force: bool = False) -> tuple[int, list[str]]:
     harness_root = root / ".harness"
     if not harness_root.is_dir() or not (harness_root / "config.yaml").is_file() or not (harness_root / "manifest.json").is_file():
-        return 1, ["AI SDLC Harness is not initialized. Run `ai-sdlc init` from the project root."]
+        return 1, ["Evidence Harness is not initialized. Run `evidence-harness init` from the project root."]
 
     try:
         _validate_task_slug(task_slug)
@@ -793,7 +805,7 @@ def run_evidence(root: Path, task_slug: str, *, dry_run: bool = False, force: bo
     task_dir = _task_dir_path(task_slug)
     task_target = resolve_under_root(root, task_dir)
     if not task_target.is_dir():
-        return 1, [f"Task folder does not exist: {task_dir.as_posix()}. Run `ai-sdlc task start` first."]
+        return 1, [f"Task folder does not exist: {task_dir.as_posix()}. Run `evidence-harness task start` first."]
 
     evidence_report_path = _report_path(task_slug)
     try:
@@ -825,17 +837,16 @@ def run_evidence(root: Path, task_slug: str, *, dry_run: bool = False, force: bo
     by_name = {item.filename: item for item in task_artifacts}
     evidence = by_name["evidence.md"]
     verification = by_name["verification.md"]
-    verification_command = _verification_command_status(verification)
-    test_result_evidence = _test_result_status(evidence, verification)
-    trace_sections = _trace_sections(by_name)
+    revision = task_revision(task_slug, {item.filename: item.text for item in task_artifacts})
+    verification_records = inspect_verification_records(verification.text, evidence.text, revision=revision)
+    trace_sections = evidence_trace_sections(by_name)
     todo_sources = _todo_sources(task_artifacts, readiness_artifacts)
     report_findings = _report_findings(readiness_artifacts)
     manifest_entries = _manifest_task_entries(root, task_slug, entries)
     findings = _build_findings(
         evidence=evidence,
         verification=verification,
-        verification_command=verification_command,
-        test_result_evidence=test_result_evidence,
+        verification_records=verification_records,
         trace_sections=trace_sections,
         todo_sources=todo_sources,
         readiness_artifacts=readiness_artifacts,
@@ -849,8 +860,8 @@ def run_evidence(root: Path, task_slug: str, *, dry_run: bool = False, force: bo
         readiness_artifacts=readiness_artifacts,
         evidence=evidence,
         verification=verification,
-        verification_command=verification_command,
-        test_result_evidence=test_result_evidence,
+        verification_command=verification_records.check_status,
+        test_result_evidence=verification_records.result_status,
         trace_sections=trace_sections,
         todo_sources=todo_sources,
         report_findings=report_findings,

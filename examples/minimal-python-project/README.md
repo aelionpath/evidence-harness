@@ -1,6 +1,6 @@
 # Minimal Python Project Example
 
-This directory is a minimal example target for trying the AI SDLC Harness command flow.
+This directory is a minimal example target for trying the Evidence Harness command flow.
 
 It is intentionally small and does not include generated `.harness/` content. The harness creates `.harness/` locally when you run the commands.
 
@@ -11,20 +11,20 @@ This example is useful for validating the artifact workflow, but it does not cur
 From this example directory, run:
 
 ```bash
-ai-sdlc init
-ai-sdlc task start "Add validation for negative numbers"
-ai-sdlc status --task add-validation-for-negative-numbers
+evidence-harness init
+evidence-harness task start "Add validation for negative numbers"
+evidence-harness status --task add-validation-for-negative-numbers
 ```
 
-Fill in the human-owned task sources, rerun the same status command, and follow each displayed command or human action through preflight, specification, test-contract review, and generation. Then implement the task, or use this README-only example to record manual evidence in the task source files. Keep planned checks in `test-contract.md`; record only checks actually run and their observed results in `verification.md`.
+Fill in the planned checks in `test-contract.md` and follow `status` through preflight, specification, test-contract review, and generation. Leave the initial `verification.md` and `evidence.md` templates in place during planning. For this README-only example, you can describe a manual check of the rendered README and its command sequence, then record what you observed after performing it.
 
-After implementation or evidence updates, run these commands from this example directory:
+After implementation or evidence updates, follow `status` to refresh any stale planning reports or regenerate the handoff. Then run these commands from this example directory:
 
 ```bash
-ai-sdlc evidence --task add-validation-for-negative-numbers
-ai-sdlc validate --task add-validation-for-negative-numbers
-ai-sdlc status --task add-validation-for-negative-numbers
-ai-sdlc verify
+evidence-harness evidence --task add-validation-for-negative-numbers
+evidence-harness validate --task add-validation-for-negative-numbers
+evidence-harness status --task add-validation-for-negative-numbers
+evidence-harness verify
 ```
 
 ## Current Scope

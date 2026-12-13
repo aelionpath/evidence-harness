@@ -85,10 +85,11 @@ def test_init_creates_expected_files(project_tmp):
     assert (project_tmp / ".harness/tasks").is_dir()
     for relative in EXPECTED_FILES:
         assert (project_tmp / relative).is_file()
+    assert (project_tmp / ".gitignore").read_bytes() == b"/.harness/\n"
     assert "root AGENTS.md, CLAUDE.md, and GEMINI.md were not modified" in messages
 
     config = yaml.safe_load(_read(project_tmp / ".harness/config.yaml"))
-    assert config["harness_version"] == "1.1.0"
+    assert config["harness_version"] == "1.2.0"
     assert config["template_version"] == "1.0.0"
     assert "mode" not in config
     assert config["adoption_scope"] == "task-local"
@@ -104,7 +105,7 @@ def test_init_creates_expected_files(project_tmp):
 def test_initialized_config_content_is_deterministic(project_tmp):
     assert init_project(project_tmp)[0] == 0
 
-    assert _read(project_tmp / ".harness/config.yaml") == """harness_version: 1.1.0
+    assert _read(project_tmp / ".harness/config.yaml") == """harness_version: 1.2.0
 template_version: 1.0.0
 adoption_scope: task-local
 selected_packs: []
@@ -181,7 +182,43 @@ def test_init_dry_run_writes_nothing(project_tmp):
 
     assert code == 0
     assert not (project_tmp / ".harness").exists()
+    assert not (project_tmp / ".gitignore").exists()
+    assert "would add /.harness/ to .gitignore" in messages
     assert any(message.startswith("would create") for message in messages)
+
+
+@pytest.mark.parametrize(
+    ("before", "appended"),
+    [
+        (b"# Existing project rules\r\nbuild/", b"\r\n/.harness/\r\n"),
+        (b".harness/\ncache/\n", b""),
+        (b"/.harness/\n!/.harness/\n", b"/.harness/\n"),
+    ],
+)
+def test_init_protects_existing_workspace_without_replacing_ignore_rules(project_tmp, before, appended):
+    assert init_project(project_tmp)[0] == 0
+    manifest = project_tmp / ".harness/manifest.json"
+    manifest_before = manifest.read_bytes()
+    gitignore = project_tmp / ".gitignore"
+    gitignore.write_bytes(before)
+
+    assert init_project(project_tmp, dry_run=True)[0] == 0
+    assert gitignore.read_bytes() == before
+    assert init_project(project_tmp)[0] == 0
+    assert gitignore.read_bytes() == before + appended
+    assert init_project(project_tmp)[0] == 0
+    assert gitignore.read_bytes() == before + appended
+    assert manifest.read_bytes() == manifest_before
+
+
+def test_init_refuses_a_non_file_gitignore_before_creating_harness_artifacts(project_tmp):
+    (project_tmp / ".gitignore").mkdir()
+
+    code, messages = init_project(project_tmp)
+
+    assert code == 1
+    assert ".gitignore must be a regular file" in messages[0]
+    assert not (project_tmp / ".harness").exists()
 
 
 def test_init_force_rewrites_only_managed_harness_files(project_tmp):
@@ -228,7 +265,7 @@ def test_init_records_gemini_request_without_installing_skill(project_tmp):
         "claude_code": "not-installed",
         "gemini_cli": "requested-deferred",
     }
-    assert not (project_tmp / ".gemini/skills/ai-sdlc-harness/SKILL.md").exists()
+    assert not (project_tmp / ".gemini/skills/evidence-harness/SKILL.md").exists()
     assert any("adapter installation is not performed by init" in item for item in messages)
 
 
@@ -246,7 +283,7 @@ def test_old_config_without_gemini_remains_readable_and_unchanged(project_tmp):
 
     assert status_code == 0
     assert verify_code == 0
-    assert verify_messages == ["AI SDLC Harness verification passed"]
+    assert verify_messages == ["Evidence Harness verification passed"]
     assert _file_snapshot(project_tmp) == before
 
 
@@ -346,7 +383,7 @@ def test_read_only_verify_does_not_migrate_supported_v1(project_tmp):
     code, messages = verify_project(project_tmp)
 
     assert code == 0
-    assert messages == ["AI SDLC Harness verification passed"]
+    assert messages == ["Evidence Harness verification passed"]
     assert manifest_path.read_bytes() == legacy_bytes
 
 
@@ -435,7 +472,7 @@ def test_verify_fails_before_init(project_tmp):
     code, messages = verify_project(project_tmp)
 
     assert code == 1
-    assert "Run `ai-sdlc init`" in messages[0]
+    assert "Run `evidence-harness init`" in messages[0]
 
 
 def test_verify_passes_after_init(project_tmp):
@@ -444,7 +481,7 @@ def test_verify_passes_after_init(project_tmp):
     code, messages = verify_project(project_tmp)
 
     assert code == 0
-    assert messages == ["AI SDLC Harness verification passed"]
+    assert messages == ["Evidence Harness verification passed"]
 
 
 def test_verify_rejects_unsupported_explicit_manifest_version(project_tmp):
@@ -506,7 +543,7 @@ def test_verify_tolerates_legacy_default_pack_ids(project_tmp):
     code, messages = verify_project(project_tmp)
 
     assert code == 0
-    assert messages == ["AI SDLC Harness verification passed"]
+    assert messages == ["Evidence Harness verification passed"]
 
 
 def test_verify_rejects_unknown_selected_pack_ids(project_tmp):
@@ -558,7 +595,7 @@ def test_verify_allows_human_owned_task_source_content_edits(project_tmp, filena
     code, messages = verify_project(project_tmp)
 
     assert code == 0
-    assert messages == ["AI SDLC Harness verification passed"]
+    assert messages == ["Evidence Harness verification passed"]
 
 
 def test_verify_still_detects_missing_human_owned_task_source(project_tmp):
@@ -585,7 +622,7 @@ def test_verify_workflow_policy_defers_only_missing_human_owned_source(project_t
     )
 
     assert code == 0
-    assert messages == ["AI SDLC Harness verification passed"]
+    assert messages == ["Evidence Harness verification passed"]
 
 
 def test_verify_rejects_human_owned_source_presented_as_final_symlink(
@@ -715,7 +752,7 @@ def test_verify_rejects_main_manifest_presented_as_symlink(
 
     assert code == 1
     assert messages == [
-        "AI SDLC Harness verification failed",
+        "Evidence Harness verification failed",
         f"- unsafe managed path {path_text}",
     ]
     assert str(project_tmp) not in "\n".join(messages)
@@ -744,7 +781,7 @@ def test_verify_rejects_hash_equivalent_managed_file_presented_as_symlink(
 
     assert code == 1
     assert messages == [
-        "AI SDLC Harness verification failed",
+        "Evidence Harness verification failed",
         f"- unsafe managed path {path_text}",
     ]
     assert not any("hash drift detected" in message for message in messages)
@@ -759,7 +796,7 @@ def test_verify_accepts_current_and_old_lineage_producer_versions(project_tmp):
 
     old_record = replace(
         manifest.generated_artifact_provenance[0],
-        producer_version=2,
+        producer_version=1,
     )
     persist_manifest_model(
         project_tmp,
@@ -771,9 +808,9 @@ def test_verify_accepts_current_and_old_lineage_producer_versions(project_tmp):
     old_code, old_messages = verify_project(project_tmp)
 
     assert current_code == 0
-    assert current_messages == ["AI SDLC Harness verification passed"]
+    assert current_messages == ["Evidence Harness verification passed"]
     assert old_code == 0
-    assert old_messages == ["AI SDLC Harness verification passed"]
+    assert old_messages == ["Evidence Harness verification passed"]
 
 
 def test_verify_does_not_calculate_dependency_or_observation_freshness(
@@ -803,7 +840,7 @@ def test_verify_does_not_calculate_dependency_or_observation_freshness(
     code, messages = verify_project(project_tmp)
 
     assert code == 0
-    assert messages == ["AI SDLC Harness verification passed"]
+    assert messages == ["Evidence Harness verification passed"]
 
 
 @pytest.mark.parametrize(
@@ -919,7 +956,7 @@ def test_verify_does_not_call_resolver_or_inspection(
     code, messages = verify_project(project_tmp)
 
     assert code == 0
-    assert messages == ["AI SDLC Harness verification passed"]
+    assert messages == ["Evidence Harness verification passed"]
 
 
 def test_verify_accepts_validation_provenance_but_does_not_check_currentness(
@@ -941,7 +978,7 @@ def test_verify_accepts_validation_provenance_but_does_not_check_currentness(
     currentness = resolve_validation_currentness(project_tmp, LINEAGE_SLUG)
 
     assert verify_code == 0
-    assert verify_messages == ["AI SDLC Harness verification passed"]
+    assert verify_messages == ["Evidence Harness verification passed"]
     assert currentness.state is ValidationCurrentnessState.STALE
 
 
@@ -972,7 +1009,7 @@ def test_verify_does_not_call_validation_currentness_or_semantic_inspection(
     code, messages = verify_project(project_tmp)
 
     assert code == 0
-    assert messages == ["AI SDLC Harness verification passed"]
+    assert messages == ["Evidence Harness verification passed"]
 
 
 def test_config_state_and_selected_packs_are_parseable(project_tmp):

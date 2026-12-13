@@ -1634,7 +1634,7 @@ def test_nonfresh_derived_artifact_is_excluded_before_reading(
     )
     assert finding.message == (
         f"{expected_start}: .harness/tasks/{SLUG}/spec.md; "
-        f"rerun `ai-sdlc spec --task {SLUG}`."
+        f"rerun `evidence-harness spec --task {SLUG}`."
     )
 
 
@@ -1801,19 +1801,19 @@ def test_selector_accepts_lineage_result_mapping_and_guards_nonfresh_reads(
         "stale_derived_artifact_excluded"
     ].message == (
         f"Stale derived artifact was excluded: .harness/tasks/{SLUG}/spec.md; "
-        f"rerun `ai-sdlc spec --task {SLUG}`."
+        f"rerun `evidence-harness spec --task {SLUG}`."
     )
     assert derived_findings["missing_optional_artifact"].message == (
         "Derived artifact is marked missing and was excluded: "
         f".harness/tasks/{SLUG}/requirements.yaml; "
-        f"rerun `ai-sdlc spec --task {SLUG}`."
+        f"rerun `evidence-harness spec --task {SLUG}`."
     )
     assert derived_findings[
         "unknown_derived_artifact_excluded"
     ].message == (
         "Derived artifact has unknown freshness and was excluded: "
         f".harness/tasks/{SLUG}/test-contract-review.md; "
-        f"rerun `ai-sdlc test-contract --task {SLUG}`."
+        f"rerun `evidence-harness test-contract --task {SLUG}`."
     )
 
 

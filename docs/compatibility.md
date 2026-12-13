@@ -2,13 +2,19 @@
 
 ## Runtime / platform compatibility
 
-AI SDLC Harness requires Python 3.11 or newer.
+Evidence Harness requires Python 3.11 or newer.
 
 Core logic is designed to be cross-platform through Python standard-library file handling. Local maintainer validation has been performed on Windows. macOS and Linux are designed for OS-neutral compatibility but have not yet been manually validated by the maintainer.
 
 The CLI avoids shell-specific assumptions, platform-specific dependencies, and automatic execution of project commands.
 
-The v1 package is distributed through PyPI for isolated tool installation with `uv` or `pipx`; installation with `pip` is supported inside an explicit virtual environment.
+The PyPI distribution is `ai-sdlc-harness` and the Python import is `ai_sdlc_harness`. Starting in v1.2.0, the distribution installs `evidence-harness` as the primary CLI and keeps `ai-sdlc` as a compatibility command.
+
+### Install or upgrade
+
+Install with `uv tool install ai-sdlc-harness` or `pipx install ai-sdlc-harness`. Inside an activated virtual environment, use `python -m pip install ai-sdlc-harness`.
+
+For a `uv` installation, use `uv tool upgrade ai-sdlc-harness` to upgrade, `uv tool install ai-sdlc-harness==1.2.0` to pin this release, or `uv tool uninstall ai-sdlc-harness` to uninstall. After upgrading, [refresh your managed Agent Skill](cli-reference.md#refresh-a-managed-agent-skill) if you use one.
 
 ## Coding-agent compatibility
 
@@ -32,9 +38,9 @@ Community validation is a legitimate compatibility signal, but it is distinct fr
 
 | Coding agent | Support | Repository Agent Skill | Automated coverage | Additional real-agent validation |
 | --- | --- | --- | --- | --- |
-| Codex | **SUPPORTED** | `.agents/skills/ai-sdlc-harness/SKILL.md` | Adapter regression and generated-skill validation | **VALIDATED** — manual full E2E is the v1 reference validation path |
-| Claude Code | **SUPPORTED** | `.claude/skills/ai-sdlc-harness/SKILL.md` | Adapter regression and generated-skill validation | No additional real-agent validation is claimed yet |
-| Gemini CLI | **SUPPORTED** | `.gemini/skills/ai-sdlc-harness/SKILL.md` | Adapter regression and generated-skill validation | No additional real-agent validation is claimed yet |
+| Codex | **SUPPORTED** | `.agents/skills/evidence-harness/SKILL.md` | Adapter regression and generated-skill validation | **VALIDATED** — manual full E2E is the v1 reference validation path |
+| Claude Code | **SUPPORTED** | `.claude/skills/evidence-harness/SKILL.md` | Adapter regression and generated-skill validation | No additional real-agent validation is claimed yet |
+| Gemini CLI | **SUPPORTED** | `.gemini/skills/evidence-harness/SKILL.md` | Adapter regression and generated-skill validation | No additional real-agent validation is claimed yet |
 
 A validation result for one agent or execution surface does not imply validation of another. In particular, the current matrix does not claim real discovery or activation validation for Claude Code or Gemini CLI.
 

@@ -232,7 +232,7 @@ def test_validate_fails_before_init(project_tmp):
     code, messages = run_validate(project_tmp, "missing-task")
 
     assert code == 1
-    assert "Run `ai-sdlc init`" in messages[0]
+    assert "Run `evidence-harness init`" in messages[0]
 
 
 def test_validate_fails_if_task_does_not_exist(project_tmp):
@@ -393,6 +393,9 @@ def test_validate_missing_prior_reports_are_warnings_and_not_review_ready(projec
 def test_validate_review_readiness_caution_when_only_warnings_remain(project_tmp):
     slug = _start_sample_task(project_tmp)
     _fill_task_inputs(project_tmp, slug)
+    _task_path(project_tmp, slug, "evidence.md").write_text(
+        "# Evidence\n\n## Final Evidence\n\nImplemented validation summarization.\n", encoding="utf-8"
+    )
     _task_path(project_tmp, slug, "verification.md").write_text(
         """# Verification
 
@@ -411,6 +414,37 @@ Tests passed in 1.00s.
     assert code == 0
     assert "- Review-readiness answer: Caution" in text
     assert "- warning: no verification command recorded." in text
+
+
+@pytest.mark.parametrize(
+    ("observed_result", "expected_warning"),
+    [
+        ("2 passed, 0 failed.", None),
+        ("1 passed, 1 failed. Exit code 1.", "a recorded verification check failed"),
+        ("No tests passed.", "a recorded verification check failed"),
+        ("1 passed, 1 skipped.", "some verification checks were not run"),
+        ("2 passed.\n- Pending: browser smoke check.", "some verification checks were not run"),
+        ("Unknown whether tests passed.", "no test result evidence recorded"),
+    ],
+)
+def test_validate_distinguishes_recorded_check_outcomes(project_tmp, observed_result, expected_warning):
+    slug = _prepare_complete_validation_inputs(project_tmp)
+    _task_path(project_tmp, slug, "verification.md").write_text(
+        "# Verification\n\n## Commands And Checks Run\n\npytest\n\n"
+        f"## Results\n\n{observed_result}\n",
+        encoding="utf-8",
+    )
+    _task_path(project_tmp, slug, "evidence.md").write_text(
+        "# Evidence\n\n## Final Evidence\n\nImplemented validation summarization.\n", encoding="utf-8"
+    )
+
+    assert run_validate(project_tmp, slug)[0] == 0
+    text = _report_path(project_tmp, slug).read_text(encoding="utf-8")
+    if expected_warning:
+        assert f"- warning: {expected_warning}" in text
+        assert "- Review-readiness answer: Caution" in text
+    else:
+        assert "- Review-readiness answer: Yes" in text
 
 
 def test_validate_review_readiness_yes_only_when_key_outputs_ready_and_no_warnings(project_tmp):
@@ -856,7 +890,7 @@ def test_verify_passes_after_validation_report_creation(project_tmp):
     code, messages = verify_project(project_tmp)
 
     assert code == 0
-    assert messages == ["AI SDLC Harness verification passed"]
+    assert messages == ["Evidence Harness verification passed"]
 
 
 def test_verify_fails_when_manifest_managed_validation_report_is_missing(project_tmp):
@@ -887,7 +921,7 @@ def test_verify_does_not_require_every_task_to_have_validation_report(project_tm
     code, messages = verify_project(project_tmp)
 
     assert code == 0
-    assert messages == ["AI SDLC Harness verification passed"]
+    assert messages == ["Evidence Harness verification passed"]
 
 
 def test_status_reports_manifest_managed_validation_report_count_and_remains_read_only(project_tmp):
@@ -954,7 +988,7 @@ def test_validate_records_exact_validation_provenance(project_tmp, monkeypatch):
     managed = next(item for item in manifest.managed_files if item.path == path_text)
     assert code == 0
     assert record.producer_command == "validate"
-    assert record.producer_version == 1
+    assert record.producer_version == 2
     assert record.task_slug == slug
     assert record.output_sha256 == managed.sha256
     assert record.output_sha256 == hashlib.sha256(
@@ -1045,7 +1079,7 @@ def test_resolve_validation_currentness_missing_provenance_is_unknown_warning(
     assert result.state is ValidationCurrentnessState.UNKNOWN
     assert result.findings[0].code == "validation_provenance_missing"
     assert result.findings[0].level == "warning"
-    assert "ai-sdlc validate --task validate-me" in result.findings[0].message
+    assert "evidence-harness validate --task validate-me" in result.findings[0].message
 
 
 def test_resolve_validation_currentness_v1_is_unknown_without_migration(project_tmp):
@@ -1106,7 +1140,7 @@ def test_old_validation_producer_version_is_stale(project_tmp):
     assert run_validate(project_tmp, slug)[0] == 0
     manifest, record = _validation_provenance(project_tmp, slug)
     changed = tuple(
-        replace(item, producer_version=2) if item == record else item
+        replace(item, producer_version=1) if item == record else item
         for item in manifest.generated_artifact_provenance
     )
     persist_manifest_model(
@@ -1344,7 +1378,7 @@ def test_unchanged_report_with_old_producer_refreshes_manifest_only(
         replace(
             manifest,
             generated_artifact_provenance=tuple(
-                replace(item, producer_version=2) if item == record else item
+                replace(item, producer_version=1) if item == record else item
                 for item in manifest.generated_artifact_provenance
             ),
         ),
@@ -1378,7 +1412,7 @@ def test_stale_provenance_dry_run_plans_refresh_and_writes_nothing(
         replace(
             manifest,
             generated_artifact_provenance=tuple(
-                replace(item, producer_version=2) if item == record else item
+                replace(item, producer_version=1) if item == record else item
                 for item in manifest.generated_artifact_provenance
             ),
         ),

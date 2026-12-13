@@ -1,4 +1,4 @@
-"""Fail-closed audit for AI SDLC Harness wheel and sdist artifacts."""
+"""Fail-closed audit for Evidence Harness wheel and sdist artifacts."""
 
 from __future__ import annotations
 
@@ -24,8 +24,12 @@ import tomllib
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CHECKSUM_FILENAME = "SHA256SUMS"
 EXPECTED_NORMALIZED_NAME = "ai-sdlc-harness"
-EXPECTED_RELEASE_VERSION = "1.1.0"
+EXPECTED_RELEASE_VERSION = "1.2.0"
 EXPECTED_REQUIRES_PYTHON = ">=3.11"
+EXPECTED_CONSOLE_SCRIPTS = {
+    "ai-sdlc": "ai_sdlc_harness.cli:legacy_main",
+    "evidence-harness": "ai_sdlc_harness.cli:main",
+}
 MAX_MEMBER_SIZE = 20 * 1024 * 1024
 MAX_ARCHIVE_SIZE = 100 * 1024 * 1024
 
@@ -34,6 +38,7 @@ RUNTIME_MODULES = (
     "__main__.py",
     "adapters.py",
     "cli.py",
+    "closeout.py",
     "constants.py",
     "context.py",
     "detect.py",
@@ -52,6 +57,7 @@ RUNTIME_MODULES = (
     "spec.py",
     "status.py",
     "task.py",
+    "task_guidance.py",
     "task_metadata.py",
     "test_contract.py",
     "validate.py",
@@ -199,8 +205,8 @@ def load_project_contract(project_root: Path = PROJECT_ROOT) -> ProjectContract:
         raise ArtifactAuditError("project optional dependencies must be string lists")
     if not isinstance(urls, dict) or not all(isinstance(key, str) and isinstance(value, str) for key, value in urls.items()):
         raise ArtifactAuditError("project URLs must be strings")
-    if not isinstance(scripts, dict) or not all(isinstance(key, str) and isinstance(value, str) for key, value in scripts.items()):
-        raise ArtifactAuditError("project scripts must be strings")
+    if scripts != EXPECTED_CONSOLE_SCRIPTS:
+        raise ArtifactAuditError("pyproject.toml console-script contract is unexpected")
 
     return ProjectContract(
         name=name,
@@ -359,15 +365,15 @@ def _requirements_by_name(requirements: Iterable[str]) -> dict[str, tuple[str, .
 
 
 def _validate_entry_points(data: bytes, contract: ProjectContract, *, source: str) -> None:
-    expected = "[console_scripts]\nai-sdlc = ai_sdlc_harness.cli:main\n"
+    expected = "[console_scripts]\n" + "".join(
+        f"{name} = {target}\n" for name, target in sorted(contract.scripts.items())
+    )
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ArtifactAuditError(f"{source} entry points are not UTF-8") from exc
     if text.replace("\r\n", "\n") != expected:
-        raise ArtifactAuditError(f"{source} console entry point is incorrect")
-    if contract.scripts != {"ai-sdlc": "ai_sdlc_harness.cli:main"}:
-        raise ArtifactAuditError("pyproject.toml console-script contract is unexpected")
+        raise ArtifactAuditError(f"{source} console entry points are incorrect")
 
 
 def _validate_record(archive: zipfile.ZipFile, expected: frozenset[str], record_name: str) -> None:

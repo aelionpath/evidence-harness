@@ -1,4 +1,4 @@
-"""Implementation of ``ai-sdlc generate``."""
+"""Implementation of ``evidence-harness generate``."""
 
 from __future__ import annotations
 
@@ -37,6 +37,7 @@ from .context import (
     SourceArtifact,
     context_manifest_path,
     measure_text,
+    parse_context_manifest_yaml,
     render_context_manifest_yaml,
     resolve_budget_configuration,
     select_context,
@@ -60,6 +61,7 @@ from .manifest import (
     replace_managed_file_records,
     sha256_file,
 )
+from .task_guidance import OWNERSHIP_GUIDANCE
 
 
 TASK_SLUG_RE = re.compile(TASK_SLUG_PATTERN)
@@ -136,13 +138,21 @@ def _context_manifest_path(slug: str) -> PurePosixPath:
     )
 
 
+def is_first_handoff_pending(
+    task_slug: str, *, missing_paths: set[str], managed_paths: set[str]
+) -> bool:
+    """A first handoff has neither output on disk or in the main manifest."""
+    paths = {_workset_path(task_slug).as_posix(), _context_manifest_path(task_slug).as_posix()}
+    return paths <= missing_paths and paths.isdisjoint(managed_paths)
+
+
 def _validate_task_slug(slug: str) -> None:
     if not slug or not slug.strip():
         raise ValueError("Task slug must not be empty.")
     if "\x00" in slug:
         raise ValueError("Task slug contains an unsafe NUL character.")
     if TASK_SLUG_RE.fullmatch(slug) is None:
-        raise ValueError("Task slug is unsafe. Use the safe slug created by `ai-sdlc task start`.")
+        raise ValueError("Task slug is unsafe. Use the safe slug created by `evidence-harness task start`.")
 
 
 def _finding_sort_key(finding: ContextFinding) -> tuple[int, str, str, str]:
@@ -301,6 +311,10 @@ def _render_workset(
         "- Preserve compatibility unless the task artifacts explicitly change it.",
         "- Document implementation deviations and unresolved risks in `evidence.md`.",
         "",
+        "## Ownership",
+        "",
+        OWNERSHIP_GUIDANCE,
+        "",
         "## Baseline Secure-Engineering Guardrails",
         "",
         "Apply when relevant to the task:",
@@ -376,6 +390,42 @@ def _render_workset(
             "- Implement only after blocker findings are resolved or explicitly accepted by the human.",
             "- Update tests according to the planned test and verification intent in `test-contract.md`.",
             "- Record deviations, commands run, results, not-run rationale, gaps, and references in `evidence.md` and `verification.md`.",
+            "",
+            "## Conversational Closeout",
+            "",
+            "1. Use the same Harness installation throughout. Confirm the intended task with "
+            "`evidence-harness status --task <slug> --json --schema-version 2`. Use `selected_task` and the paths and "
+            "`task_revision` in `closeout`. Ask for confirmation before editing if the named task conflicts with the "
+            "conversation or status cannot identify it. If closeout data is unavailable, follow the status actions "
+            "to a current handoff within the existing authorization. Stop on integrity blockers.",
+            "2. Match each reported result to one named planned check in `test-contract.md`. Confirm the result and "
+            "decision apply to the current implementation. Compare the reviewed change with the current files using "
+            "the conversation and any available review snapshot. If a separate review exists, use "
+            "`evidence-harness review status --task <slug> --json` and inspect `changed_files` for implementation changes. "
+            "If a result or decision refers to an earlier candidate, record any implementation changes in `evidence.md`, "
+            "refresh status, and ask for confirmation for the current candidate. Ask which task, check, outcome, or "
+            "candidate the developer means if unclear. Leave developer-owned browser checks to the developer.",
+            "3. In `## Results` in `verification.md`, record each confirmed developer result as "
+            "``- Developer-reported passed: <exact planned check> (task revision `<revision>`).`` Use `failed` or "
+            "`skipped` when reported. Replace only its matching pending entry, moving it to Results if needed, or add "
+            "the result once if there is no entry. Keep other pending entries and earlier outcomes. Use "
+            "`- Pending: <exact planned check>` for any outstanding planned check without an entry. Replace shipped "
+            "placeholders as their sections are filled and preserve developer-authored notes. An identical result for "
+            "that check and revision needs no edit. Ask about a conflicting result before changing it.",
+            "4. In `## Review Decisions` in `task.md`, record only the developer's explicit decision as "
+            "``- Developer decision: accepted (task revision `<revision>`).`` Use `changes requested` for that "
+            "decision. Ask what decision to record if the developer requests closeout without stating one. A passing "
+            "check leaves the decision pending. Record each decision once per revision and preserve the history. Record an "
+            "unambiguous partial result while another check or decision is pending.",
+            "5. Rerun structured status and follow its producer commands to refresh affected planning records and "
+            "the handoff. After a verification edit, explicitly run `evidence-harness evidence --task <slug>` to refresh an "
+            "existing evidence report before validation, even if status has already advanced. Run each needed "
+            "producer once its prerequisites are current. Run `evidence-harness validate --task <slug>` when indicated, then "
+            "check `evidence-harness verify` and final structured status. Leave generated outputs and hashes to their producers.",
+            "6. Report `COMPLETE` only when final status is `COMPLETE`, current validation is clean, and integrity "
+            "passes. If the developer asked to close the task, confirm their explicit acceptance is recorded for this "
+            "revision. Otherwise report the specific check, decision, validation finding, or integrity blocker still "
+            "pending. A decision leaves pending, failed, or skipped checks visible.",
             "",
             "## Human Review Notes",
             "",
@@ -467,6 +517,9 @@ def _preflight_generate_outputs(
 ) -> tuple[MainManifest, tuple[_GenerateOutput, _GenerateOutput]]:
     paths = (_workset_path(task_slug), _context_manifest_path(task_slug))
     targets = tuple(resolve_managed_output_under_root(root, path) for path in paths)
+    generated_dir = targets[0].parent
+    if generated_dir.exists() and not generated_dir.is_dir():
+        raise PathSafetyError("generate output directory must be a directory")
     manifest = load_manifest_model(resolve_under_root(root, ".harness/manifest.json"))
     records = {record.path: record for record in manifest.managed_files}
     outputs: list[_GenerateOutput] = []
@@ -481,6 +534,8 @@ def _preflight_generate_outputs(
         if exists and record is None:
             raise ValueError(f"unmanaged existing file {path_text}")
         if exists and record is not None:
+            if not target.is_file():
+                raise PathSafetyError(f"generate output must be a regular file: {path_text}")
             try:
                 clean = (
                     record.hash_algorithm == "sha256"
@@ -501,6 +556,73 @@ def _preflight_generate_outputs(
             )
         )
     return manifest, (outputs[0], outputs[1])
+
+
+def inspect_handoff_snapshot(
+    root: Path, task_slug: str, source_hashes: Mapping[str, str | None]
+) -> tuple[bool, ContextFinding | None]:
+    """Return whether the first handoff is pending and any inspection finding."""
+
+    context_path = context_manifest_path(task_slug)
+    unknown = ContextFinding(
+        code="handoff_snapshot_unknown",
+        level=FindingLevel.WARNING,
+        message="The generated handoff lacks a usable task-source snapshot.",
+        path=context_path,
+    )
+    try:
+        manifest, outputs = _preflight_generate_outputs(root, task_slug, force=False)
+        workset, context = outputs
+        missing_paths = {output.path.as_posix() for output in outputs if not output.existed}
+        if missing_paths:
+            pending = is_first_handoff_pending(
+                task_slug,
+                missing_paths=missing_paths,
+                managed_paths={record.path for record in manifest.managed_files},
+            )
+            return pending, None if pending else unknown
+        context_text = read_text(context.target)
+        workset_hash = sha256_file(workset.target)
+    except (OSError, RuntimeError, ValueError) as exc:
+        detail = str(exc)
+        if not detail.startswith(("unmanaged existing file ", "hash drift detected for ")):
+            detail = "The generated handoff paths or ownership records could not be safely inspected."
+        return False, ContextFinding(
+            code="handoff_output_conflict",
+            level=FindingLevel.BLOCKER,
+            path=None,
+            message=detail,
+        )
+
+    try:
+        snapshot = parse_context_manifest_yaml(context_text)
+    except (ValueError, OverflowError, RecursionError):
+        return False, unknown
+    if snapshot.task_slug != task_slug:
+        return False, unknown
+    if snapshot.generated_artifacts[0].sha256 != workset_hash:
+        return False, ContextFinding(
+            code="handoff_workset_hash_mismatch",
+            level=FindingLevel.BLOCKER,
+            message="The workset hash differs from the hash recorded in the context manifest.",
+            path=workset.path.as_posix(),
+        )
+    if any(
+        source.existence is ExistenceState.UNREADABLE or source.path not in source_hashes
+        for source in snapshot.source_artifacts
+    ):
+        return False, unknown
+    # The parser requires a hash for present sources and a null hash for missing ones.
+    if any(source.sha256 != source_hashes[source.path] for source in snapshot.source_artifacts):
+        return False, ContextFinding(
+            code="handoff_sources_stale",
+            level=FindingLevel.WARNING,
+            message="Task source presence or content has changed since the handoff was generated.",
+            path=context_path,
+        )
+    if any(source.existence is ExistenceState.MISSING for source in snapshot.source_artifacts):
+        return False, unknown
+    return False, None
 
 
 def _blocker_messages(
@@ -540,8 +662,8 @@ def run_generate(
         or not (harness_root / "manifest.json").is_file()
     ):
         return 1, [
-            "AI SDLC Harness is not initialized. "
-            "Run `ai-sdlc init` from the project root."
+            "Evidence Harness is not initialized. "
+            "Run `evidence-harness init` from the project root."
         ]
 
     try:
@@ -555,12 +677,12 @@ def run_generate(
     except (OSError, RuntimeError, PathSafetyError):
         return 1, [
             f"Task folder is unavailable: {task_dir.as_posix()}. "
-            "Run `ai-sdlc task start` first."
+            "Run `evidence-harness task start` first."
         ]
     if not task_target.is_dir():
         return 1, [
             f"Task folder does not exist: {task_dir.as_posix()}. "
-            "Run `ai-sdlc task start` first."
+            "Run `evidence-harness task start` first."
         ]
 
     try:

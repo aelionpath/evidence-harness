@@ -57,7 +57,7 @@ def test_task_start_fails_before_init(project_tmp):
     code, messages = start_task(project_tmp, "Add task")
 
     assert code == 1
-    assert "Run `ai-sdlc init`" in messages[0]
+    assert "Run `evidence-harness init`" in messages[0]
 
 
 def test_task_start_rejects_empty_title(project_tmp):
@@ -118,6 +118,7 @@ def test_task_start_creates_expected_folder_files_and_manifest_entries(project_t
     assert "authority/privilege impact" in task_text
     assert "cross-cutting impact" in task_text
     assert "## Assumptions And Open Questions" in task_text
+    assert "Identify decision owners by role, such as requester" in task_text
 
     acceptance_text = _read(_task_path(project_tmp, slug, "acceptance.md"))
     assert "## Requirements And Acceptance Criteria" in acceptance_text
@@ -143,16 +144,16 @@ def test_task_start_creates_expected_folder_files_and_manifest_entries(project_t
     assert "trust, maintenance, privilege, or capability risk" in coupling_text
 
     test_contract_text = _read(_task_path(project_tmp, slug, "test-contract.md"))
-    assert "The harness does not generate or run tests." in test_contract_text
+    assert "Harness does not generate or run tests." in test_contract_text
     assert "## Characterization Tests" in test_contract_text
     assert "## Desired Behavior Tests" in test_contract_text
     assert "## Regression Tests" in test_contract_text
     assert "## Negative And Edge Cases" in test_contract_text
-    assert "malformed or untrusted input" in test_contract_text
-    assert "denied or unauthorized paths" in test_contract_text
-    assert "Security-specific tests are not required when no material risk surface" in test_contract_text
-    assert "automated test is not practical" in test_contract_text
-    assert "bounded manual verification approach" in test_contract_text
+    assert "misuse, denied access, and safe failure" in test_contract_text
+    assert "If automation is impractical, describe a bounded manual check" in test_contract_text
+    assert "Use developer for a manual smoke test or local browser suite" in test_contract_text
+    assert "Use reviewer for separate review." in test_contract_text
+    assert "Omit personal names from new ownership wording." in test_contract_text
 
     verification_text = _read(_task_path(project_tmp, slug, "verification.md"))
     assert "## Commands And Checks Run" in verification_text
@@ -160,6 +161,7 @@ def test_task_start_creates_expected_folder_files_and_manifest_entries(project_t
     assert "## Not Run / Why" in verification_text
     assert "actually run" in verification_text
     assert "planned check from test-contract.md" in verification_text
+    assert "Use developer for checks owned by the developer" in verification_text
 
     evidence_text = _read(_task_path(project_tmp, slug, "evidence.md"))
     assert "supports review but does not prove correctness, security, or compliance" in evidence_text
@@ -167,6 +169,8 @@ def test_task_start_creates_expected_folder_files_and_manifest_entries(project_t
     assert "material dependency, security-relevant configuration" in evidence_text
     assert "risk acceptances" in evidence_text
     assert "manual follow-up" in evidence_text
+    assert "using developer for implementation and requester for decisions" in evidence_text
+    assert "Preserve quoted evidence as recorded." in evidence_text
 
     entries = {entry["path"]: entry for entry in _manifest(project_tmp)["managed_files"]}
     for filename in TASK_FILES:
@@ -373,7 +377,7 @@ def test_verify_passes_after_task_creation(project_tmp):
     code, messages = verify_project(project_tmp)
 
     assert code == 0
-    assert messages == ["AI SDLC Harness verification passed"]
+    assert messages == ["Evidence Harness verification passed"]
 
 
 def test_verify_fails_when_manifest_managed_task_file_is_missing(project_tmp):
@@ -395,7 +399,7 @@ def test_verify_allows_manifest_managed_human_source_hash_drift(project_tmp):
     code, messages = verify_project(project_tmp)
 
     assert code == 0
-    assert messages == ["AI SDLC Harness verification passed"]
+    assert messages == ["Evidence Harness verification passed"]
 
 
 def test_verify_fails_for_unsafe_task_directory_name(project_tmp):

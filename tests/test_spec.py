@@ -249,7 +249,7 @@ def test_spec_fails_before_init(project_tmp):
     code, messages = run_spec(project_tmp, "missing-task")
 
     assert code == 1
-    assert "Run `ai-sdlc init`" in messages[0]
+    assert "Run `evidence-harness init`" in messages[0]
 
 
 def test_spec_fails_if_task_does_not_exist(project_tmp):
@@ -351,7 +351,7 @@ def test_spec_creates_markdown_with_sections_findings_and_manifest_entry(project
         "## Security / Privacy Risk-Surface Notes",
         "## Test Expectations",
         "## Verification Record",
-        "## Evidence Expectations",
+        "## Evidence Record",
         "## Open Questions",
         "## Preflight Signals",
         "## Findings",
@@ -737,7 +737,7 @@ def test_verify_does_not_require_every_task_to_have_spec(project_tmp):
     code, messages = verify_project(project_tmp)
 
     assert code == 0
-    assert messages == ["AI SDLC Harness verification passed"]
+    assert messages == ["Evidence Harness verification passed"]
 
 
 def test_status_reports_manifest_managed_spec_count_and_remains_read_only(project_tmp):

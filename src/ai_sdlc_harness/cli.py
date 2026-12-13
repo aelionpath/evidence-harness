@@ -1,4 +1,4 @@
-"""Argparse CLI for AI SDLC Harness."""
+"""Argparse CLI for Evidence Harness."""
 
 from __future__ import annotations
 
@@ -8,22 +8,22 @@ from pathlib import Path
 from typing import Sequence
 
 from .adapters import ADAPTER_IDS, install_adapters
-from .constants import AGENT_CHOICES, HARNESS_VERSION, PRODUCT_NAME
+from .constants import AGENT_CHOICES, CLI_COMMAND, HARNESS_VERSION, LEGACY_CLI_COMMAND, PRODUCT_NAME
 from .evidence import run_evidence
 from .generate import run_generate
 from .init import init_project
 from .preflight import run_preflight
 from .spec import run_spec
-from .status import status_project
+from .status import WORKFLOW_AUTHORITY_SCHEMA_VERSION, WORKFLOW_STATUS_SCHEMA_VERSION, status_project
 from .task import start_task
 from .test_contract import run_test_contract_review
 from .validate import run_validate
 from .verify import verify_project
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser(*, prog: str = CLI_COMMAND) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="ai-sdlc",
+        prog=prog,
         description=f"{PRODUCT_NAME}: deterministic repo-local control for bounded, reviewable AI-assisted software changes.",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {HARNESS_VERSION}")
@@ -75,6 +75,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--json",
         action="store_true",
         help="Emit deterministic machine-readable workflow status.",
+    )
+    status_parser.add_argument(
+        "--schema-version",
+        type=int,
+        choices=(WORKFLOW_STATUS_SCHEMA_VERSION, WORKFLOW_AUTHORITY_SCHEMA_VERSION),
+        help="Select the status JSON schema. Defaults to 1. Version 2 adds action authority.",
     )
     subparsers.add_parser("verify", help="Verify harness structure and protected file hashes.")
     preflight_parser = subparsers.add_parser("preflight", help="Create a task-readiness preflight report.")
@@ -128,8 +134,8 @@ def build_parser() -> argparse.ArgumentParser:
     review_status = review_commands.add_parser("status", help="Inspect review records without changing files.")
     review_status.add_argument("--task", required=True, help="Existing safe task slug.")
     review_status.add_argument("--json", action="store_true", help="Emit review records as JSON.")
-    report_parser = subparsers.add_parser("report", help="Serve a read-only local HTML task report.")
-    report_parser.add_argument("--task", help="Existing safe task slug; otherwise use normal task selection.")
+    report_parser = subparsers.add_parser("report", help="Serve a read-only local workspace report.")
+    report_parser.add_argument("--task", help="Select an existing task for single-task inspection.")
     report_parser.add_argument("--port", type=int, default=0, help="Loopback port; 0 chooses a free port (default).")
     report_parser.add_argument("--json", action="store_true", help="Print one read-only report snapshot instead of serving HTML.")
     task_parser = subparsers.add_parser("task", help="Manage task-level harness artifacts.")
@@ -141,18 +147,21 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    parser = build_parser()
+def main(argv: Sequence[str] | None = None, *, prog: str = CLI_COMMAND) -> int:
+    parser = build_parser(prog=prog)
     args = parser.parse_args(argv)
     root = Path.cwd()
 
     if args.command == "init":
         code, messages = init_project(root, agent=args.agent, dry_run=args.dry_run, force=args.force)
     elif args.command == "status":
+        if args.schema_version is not None and not args.json:
+            parser.error("--schema-version requires --json")
         code, messages = status_project(
             root,
             task_slug=args.task,
             json_output=args.json,
+            schema_version=args.schema_version or WORKFLOW_STATUS_SCHEMA_VERSION,
         )
     elif args.command == "adapter" and args.adapter_command == "install":
         code, messages = install_adapters(
@@ -217,3 +226,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     for message in messages:
         print(message)
     return code
+
+
+def legacy_main() -> int:
+    return main(prog=LEGACY_CLI_COMMAND)

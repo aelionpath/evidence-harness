@@ -20,6 +20,7 @@ from ai_sdlc_harness.validation import (
     ValidationObservationPredicate,
     capture_validation_snapshot,
     inspect_validation_snapshot,
+    inspect_verification_records,
     validation_dependency_paths,
     validation_observation_definitions,
     validation_provenance_definition_for_task,
@@ -28,6 +29,29 @@ from ai_sdlc_harness.validation import (
 
 
 SLUG = "sample-task"
+
+
+@pytest.mark.parametrize(
+    ("outcome", "pending", "failed", "unresolved"),
+    [("passed", "", False, False), ("passed", "- Pending: test:viewer", False, True),
+     ("failed", "", True, False), ("skipped", "", False, True)],
+)
+def test_developer_reported_results_preserve_unfinished_and_failed_checks(outcome, pending, failed, unresolved):
+    revision = "a" * 64
+    result = f"- Developer-reported {outcome}: manual smoke test (task revision `{revision}`)."
+    records = inspect_verification_records(f"## Results\n{result}\n{pending}", "", revision=revision)
+    assert records.check_status == records.result_status == "present"
+    assert records.failed is failed
+    assert records.unresolved is unresolved
+
+
+def test_developer_reported_results_for_an_earlier_revision_need_confirmation():
+    previous, current = "a" * 64, "b" * 64
+    old_result = f"- Developer-reported failed: test:viewer (task revision `{previous}`)."
+    result = f"- Developer-reported passed: test:viewer (task revision `{current}`)."
+    assert inspect_verification_records(old_result, "", revision=current).unresolved
+    records = inspect_verification_records(f"{old_result}\n{result}", "", revision=current)
+    assert not records.unresolved and not records.failed
 
 
 def _requirements_text(slug: str = SLUG, *, status: str = "draft") -> str:
@@ -673,7 +697,7 @@ def test_validation_provenance_definition_is_closed_and_separate_from_lineage(
 
     assert expected.registry_id == "validation_report"
     assert expected.producer_command == "validate"
-    assert expected.producer_version == 1
+    assert expected.producer_version == 2
     assert expected.output_path == (
         ".harness/tasks/sample-task/validation-report.md"
     )

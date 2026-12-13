@@ -1,4 +1,4 @@
-"""Implementation of ``ai-sdlc spec``."""
+"""Implementation of ``evidence-harness spec``."""
 
 from __future__ import annotations
 
@@ -117,7 +117,7 @@ def _validate_task_slug(slug: str) -> None:
     if "\x00" in slug:
         raise ValueError("Task slug contains an unsafe NUL character.")
     if TASK_SLUG_RE.fullmatch(slug) is None:
-        raise ValueError("Task slug is unsafe. Use the safe slug created by `ai-sdlc task start`.")
+        raise ValueError("Task slug is unsafe. Use the safe slug created by `evidence-harness task start`.")
 
 
 def _load_manifest_entries(root: Path) -> dict[str, dict[str, Any]]:
@@ -285,10 +285,13 @@ def _bounded_excerpt(text: str) -> str:
     return excerpt or "[No excerptable content.]"
 
 
-def _render_section(section: ExtractedSection) -> list[str]:
+def _render_section(section: ExtractedSection, *, pending_allowed: bool = False) -> list[str]:
     lines = [f"Source: `{section.filename}`", ""]
     if section.state in {"missing source", "unreadable source"}:
         lines.append(f"- warning: source artifact `{section.filename}` is {section.state.replace(' source', '')}.")
+        return lines
+    if pending_allowed and section.state in {"missing", "TODO-only"}:
+        lines.append("- Status: no entry recorded.")
         return lines
     if section.state == "missing":
         lines.append(f"- warning: source section `{section.heading}` is missing from `{section.filename}`.")
@@ -356,8 +359,6 @@ def _readiness_findings(
     coupling_sections: list[ExtractedSection],
     security: ExtractedSection,
     test_sections: list[ExtractedSection],
-    verification_sections: list[ExtractedSection],
-    evidence_sections: list[ExtractedSection],
     open_question_sections: list[ExtractedSection],
 ) -> list[Finding]:
     findings: list[Finding] = []
@@ -375,10 +376,6 @@ def _readiness_findings(
         findings.append(Finding("warning", f"security / privacy risk-surface notes are {security.state}."))
     if not any(section.state == "ready" for section in test_sections):
         findings.append(Finding("warning", "test expectations are missing or TODO-only."))
-    if not any(section.state == "ready" for section in verification_sections):
-        findings.append(Finding("warning", "verification record is missing or TODO-only."))
-    if not any(section.state == "ready" for section in evidence_sections):
-        findings.append(Finding("warning", "evidence expectations are missing or TODO-only."))
     if _has_open_questions(open_question_sections):
         findings.append(Finding("warning", "open questions are present."))
     return findings
@@ -425,10 +422,6 @@ def _recommended_actions(findings: list[Finding]) -> list[str]:
         actions.append("Record security/privacy risk-surface notes, or state that no sensitive surface was identified.")
     if any("test expectations" in message for message in messages):
         actions.append("Record planned tests and verification intent in test-contract.md.")
-    if any("verification record" in message for message in messages):
-        actions.append("After implementation, record commands and checks actually run in verification.md.")
-    if any("evidence expectations" in message for message in messages):
-        actions.append("Record what evidence should be captured after implementation.")
     if any("open questions" in message or "preflight.md reported blocker" in message for message in messages):
         actions.append("Resolve or explicitly carry forward open questions before implementation.")
     if not actions:
@@ -436,12 +429,12 @@ def _recommended_actions(findings: list[Finding]) -> list[str]:
     return actions[:8]
 
 
-def _render_group(title: str, sections: list[ExtractedSection]) -> list[str]:
+def _render_group(title: str, sections: list[ExtractedSection], *, pending_allowed: bool = False) -> list[str]:
     lines = [f"## {title}", ""]
     for index, section in enumerate(sections):
         if len(sections) > 1:
             lines.extend([f"### {section.heading}", ""])
-        lines.extend(_render_section(section))
+        lines.extend(_render_section(section, pending_allowed=pending_allowed))
         if index != len(sections) - 1:
             lines.append("")
     lines.append("")
@@ -475,7 +468,7 @@ def _render_structured_requirements(slug: str, requirements_document: dict[str, 
         f"- Requirement count: {requirement_count}",
         f"- Finding count: {finding_count}",
         "- Source of truth: user-authored task artifacts and this generated `spec.md`; `requirements.yaml` is not authoritative.",
-        "- To change requirements, edit source task artifacts, especially `acceptance.md`, then rerun `ai-sdlc spec --task <slug>`.",
+        "- To change requirements, edit source task artifacts, especially `acceptance.md`, then rerun `evidence-harness spec --task <slug>`.",
         "",
     ]
 
@@ -539,8 +532,8 @@ def _render_report(
     lines.extend(_render_group("Coupling / Maintainability Notes", coupling_sections))
     lines.extend(_render_group("Security / Privacy Risk-Surface Notes", [security]))
     lines.extend(_render_group("Test Expectations", test_sections))
-    lines.extend(_render_group("Verification Record", verification_sections))
-    lines.extend(_render_group("Evidence Expectations", evidence_sections))
+    lines.extend(_render_group("Verification Record", verification_sections, pending_allowed=True))
+    lines.extend(_render_group("Evidence Record", evidence_sections, pending_allowed=True))
     lines.extend(_render_group("Open Questions", [assumptions_open_questions, architecture_sections[-1]]))
     lines.extend(_render_preflight_signals(preflight, preflight_findings))
 
@@ -579,7 +572,7 @@ def _artifact_blocking_messages(artifact: GeneratedArtifact, *, force: bool) -> 
 def run_spec(root: Path, task_slug: str, *, dry_run: bool = False, force: bool = False) -> tuple[int, list[str]]:
     harness_root = root / ".harness"
     if not harness_root.is_dir() or not (harness_root / "config.yaml").is_file() or not (harness_root / "manifest.json").is_file():
-        return 1, ["AI SDLC Harness is not initialized. Run `ai-sdlc init` from the project root."]
+        return 1, ["Evidence Harness is not initialized. Run `evidence-harness init` from the project root."]
 
     try:
         _validate_task_slug(task_slug)
@@ -589,7 +582,7 @@ def run_spec(root: Path, task_slug: str, *, dry_run: bool = False, force: bool =
     task_dir = _task_dir_path(task_slug)
     task_target = resolve_under_root(root, task_dir)
     if not task_target.is_dir():
-        return 1, [f"Task folder does not exist: {task_dir.as_posix()}. Run `ai-sdlc task start` first."]
+        return 1, [f"Task folder does not exist: {task_dir.as_posix()}. Run `evidence-harness task start` first."]
 
     spec_path = _spec_path(task_slug)
     req_path = _requirements_path(task_slug)
@@ -655,7 +648,8 @@ def run_spec(root: Path, task_slug: str, *, dry_run: bool = False, force: bool =
         _extract_section(by_name, "test-contract.md", "Negative And Edge Cases"),
     ]
     verification_sections = [
-        _extract_section(by_name, "verification.md", "Commands And Checks Run", ("Commands And Tests To Run", "Commands And Tests To Run Later", "Verification Commands")),
+        _extract_section(by_name, "verification.md", "Commands And Checks Run", ("Verification Commands",)),
+        _extract_section(by_name, "verification.md", "Planned Commands (Legacy)", ("Commands And Tests To Run", "Commands And Tests To Run Later")),
         _extract_section(by_name, "verification.md", "Results", ("Verification Results",)),
         _extract_section(by_name, "verification.md", "Not Run / Why", ("Not Run", "Not Run Why")),
         _extract_section(by_name, "verification.md", "Manual Review Notes", ("Manual Verification", "Review Notes")),
@@ -682,8 +676,6 @@ def run_spec(root: Path, task_slug: str, *, dry_run: bool = False, force: bool =
             coupling_sections=coupling_sections,
             security=security,
             test_sections=test_sections,
-            verification_sections=verification_sections,
-            evidence_sections=evidence_sections,
             open_question_sections=[assumptions_open_questions, architecture_sections[-1]],
         ),
         *copied_preflight_findings,

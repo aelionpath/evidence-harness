@@ -42,7 +42,11 @@ def _metadata(contract, *, name: str | None = None, version: str | None = None) 
 
 
 def _entry_points() -> bytes:
-    return b"[console_scripts]\nai-sdlc = ai_sdlc_harness.cli:main\n"
+    return (
+        b"[console_scripts]\n"
+        b"ai-sdlc = ai_sdlc_harness.cli:legacy_main\n"
+        b"evidence-harness = ai_sdlc_harness.cli:main\n"
+    )
 
 
 def _record_bytes(members: dict[str, bytes], record_name: str) -> bytes:
@@ -158,6 +162,9 @@ def test_auditor_accepts_exact_artifacts_and_verifies_deterministic_checksums(pr
     contract = _write_valid_pair(dist)
 
     report = auditor.audit_release_artifacts(dist, project_root=ROOT)
+    for module in ("closeout.py", "task_guidance.py"):
+        assert f"ai_sdlc_harness/{module}" in report.wheel.members
+        assert f"{contract.sdist_root}/src/ai_sdlc_harness/{module}" in report.sdist.members
     checksum_lines = report.checksum_path.read_text(encoding="ascii").splitlines()
 
     assert [line.split("  ", 1)[1] for line in checksum_lines] == sorted(
@@ -171,7 +178,7 @@ def test_project_contract_requires_python_311_and_preserves_dependency_boundarie
     contract = auditor.load_project_contract(ROOT)
 
     assert contract.name == "ai-sdlc-harness"
-    assert contract.version == "1.1.0"
+    assert contract.version == "1.2.0"
     assert contract.requires_python == ">=3.11"
     assert contract.dependencies == ("PyYAML>=6,<7",)
     assert contract.optional_dependencies["test"] == (
@@ -179,6 +186,28 @@ def test_project_contract_requires_python_311_and_preserves_dependency_boundarie
         "setuptools>=77.0.3",
         "wheel",
     )
+
+
+@pytest.mark.parametrize("command", ["ai-sdlc", "evidence-harness"])
+def test_both_console_scripts_are_required_in_metadata_and_artifacts(project_tmp, monkeypatch, command):
+    dist = project_tmp / "dist"
+    dist.mkdir()
+    contract = auditor.load_project_contract(ROOT)
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    declaration = f'{command} = "{contract.scripts[command]}"\n'
+    (project_tmp / "pyproject.toml").write_text(pyproject.replace(declaration, ""), encoding="utf-8")
+    with pytest.raises(auditor.ArtifactAuditError, match="console-script contract"):
+        auditor.load_project_contract(project_tmp)
+
+    declaring_line = f"{command} = {contract.scripts[command]}\n".encode()
+    incomplete = _entry_points().replace(declaring_line, b"")
+    monkeypatch.setitem(globals(), "_entry_points", lambda: incomplete)
+    wheel = _write_wheel(dist, contract)
+    sdist = _write_sdist(dist, contract)
+    with pytest.raises(auditor.ArtifactAuditError, match="wheel console entry points"):
+        auditor.audit_wheel(wheel, contract)
+    with pytest.raises(auditor.ArtifactAuditError, match="sdist console entry points"):
+        auditor.audit_sdist(sdist, contract)
 
 
 def test_project_contract_rejects_a_different_python_floor(project_tmp):

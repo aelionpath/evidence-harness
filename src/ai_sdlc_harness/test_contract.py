@@ -1,4 +1,4 @@
-"""Implementation of ``ai-sdlc test-contract``."""
+"""Implementation of ``evidence-harness test-contract``."""
 
 from __future__ import annotations
 
@@ -32,10 +32,10 @@ from .manifest import (
     replace_managed_and_provenance_records,
     sha256_file,
 )
+from .task_guidance import TEST_CONTRACT_FILENAME, TODO_RE, test_contract_plan_text
 
 
 TASK_SLUG_RE = re.compile(TASK_SLUG_PATTERN)
-TODO_RE = re.compile(r"\b(?:todo|tbd|fixme)\b", re.IGNORECASE)
 HEADING_RE = re.compile(r"^##\s+(.+?)\s*$")
 TEST_COMMAND_RE = re.compile(
     r"\b(pytest|unittest|tox|nox|coverage|npm\s+test|npm\s+run\s+test|yarn\s+test|pnpm\s+test|cargo\s+test|go\s+test|dotnet\s+test|mvn\s+test|gradle\s+test)\b",
@@ -46,6 +46,16 @@ NOT_RUN_RE = re.compile(
     re.IGNORECASE,
 )
 RATIONALE_RE = re.compile(r"\b(because|since|due to|reason|why|manual verification|manual review|not practical|not applicable|n/a)\b", re.IGNORECASE)
+MANUAL_CHECK_RE = re.compile(
+    r"\b(?:review|compare|re-check|check|verify|inspect|open|exercise|assert|confirm|walk through)\s+"
+    r"(?!is\b|will\b|was\b|would\b|later\b|manually\b)\w+",
+    re.IGNORECASE,
+)
+_PLAN_EXCEPTION_RE = re.compile(
+    r"^(?:no automated|not (?:run|applicable|practical)|n/a|manual[- ]only)\b|"
+    r"\b(?:automated tests|automated checks)\s+(?:are\s+)?not practical\b",
+    re.IGNORECASE,
+)
 
 
 HEADING_ALIASES = {
@@ -73,10 +83,9 @@ HEADING_ALIASES = {
     ),
     "commands": (
         "Commands And Checks Run",
-        "Commands And Tests To Run",
-        "Commands And Tests To Run Later",
         "Verification Commands",
     ),
+    "legacy_plan": ("Commands And Tests To Run", "Commands And Tests To Run Later"),
     "results": (
         "Results",
         "Verification Results",
@@ -158,7 +167,7 @@ def _validate_task_slug(slug: str) -> None:
     if "\x00" in slug:
         raise ValueError("Task slug contains an unsafe NUL character.")
     if TASK_SLUG_RE.fullmatch(slug) is None:
-        raise ValueError("Task slug is unsafe. Use the safe slug created by `ai-sdlc task start`.")
+        raise ValueError("Task slug is unsafe. Use the safe slug created by `evidence-harness task start`.")
 
 
 def _load_manifest_entries(root: Path) -> dict[str, dict[str, Any]]:
@@ -241,6 +250,8 @@ def _read_input(
         text = capture.content.decode("utf-8")
     except Exception as exc:
         return InputReadiness(filename, present=True, readable=False, state="unreadable", message=f"unreadable: {exc}", text="")
+    if filename == TEST_CONTRACT_FILENAME:
+        text = test_contract_plan_text(text)
     state = _readiness_state(text)
     return InputReadiness(filename, present=True, readable=True, state=state, message=state, text=text)
 
@@ -311,6 +322,31 @@ def _all_test_contract_sections(test_contract: InputReadiness) -> dict[str, Sect
     }
 
 
+def test_plan_is_ready(text: str) -> bool:
+    """Recognize a described check or a reasoned manual path in the planned work."""
+    text = test_contract_plan_text(text)
+    sections = _sections_by_heading(text)
+    desired = _find_section(sections, HEADING_ALIASES["desired"])
+    if desired is not None:
+        candidates = _non_placeholder_text(_section_text(desired[1]))
+    else:
+        candidates = _non_placeholder_text(text) if not sections else ""
+    for line in candidates.splitlines():
+        check = re.sub(r"^\s*(?:[-*]|\d+[.)])\s+", "", line).strip(" .`")
+        if not check or re.fullmatch(r"(?:run |add |write )?(?:the )?tests?|verify|check|tba", check, re.I):
+            continue
+        if not _PLAN_EXCEPTION_RE.search(check):
+            return True
+
+    plan = _non_placeholder_text(text)
+    return bool(
+        NOT_RUN_RE.search(plan)
+        and re.search(r"\b(?:because|since|due to|reason\s*:)\s*\S", plan, re.I)
+        and re.search(r"\bmanual (?:verification|review|checks?|inspection)\b", plan, re.I)
+        and MANUAL_CHECK_RE.search(plan)
+    )
+
+
 def _acceptance_sections(acceptance: InputReadiness) -> dict[str, SectionReadiness]:
     return {
         "requirements": _section_readiness(acceptance, "requirements / acceptance criteria", HEADING_ALIASES["requirements"]),
@@ -321,6 +357,7 @@ def _acceptance_sections(acceptance: InputReadiness) -> dict[str, SectionReadine
 def _verification_sections(verification: InputReadiness) -> dict[str, SectionReadiness]:
     return {
         "commands": _section_readiness(verification, "commands and checks run", HEADING_ALIASES["commands"]),
+        "legacy_plan": _section_readiness(verification, "planned commands (legacy heading)", HEADING_ALIASES["legacy_plan"]),
         "results": _section_readiness(verification, "observed results", HEADING_ALIASES["results"]),
         "not_run": _section_readiness(verification, "test exceptions / not-run rationale", HEADING_ALIASES["not_run"]),
         "manual_review": _section_readiness(verification, "manual review checks", HEADING_ALIASES["manual_review"]),
@@ -329,7 +366,7 @@ def _verification_sections(verification: InputReadiness) -> dict[str, SectionRea
 
 def _evidence_sections(evidence: InputReadiness) -> dict[str, SectionReadiness]:
     return {
-        "evidence": _section_readiness(evidence, "evidence expectations", HEADING_ALIASES["evidence"]),
+        "evidence": _section_readiness(evidence, "implementation record", HEADING_ALIASES["evidence"]),
         "generated_artifacts": _section_readiness(evidence, "generated or updated artifacts", HEADING_ALIASES["generated_artifacts"]),
     }
 
@@ -343,7 +380,12 @@ def _verification_readiness(verification: InputReadiness) -> dict[str, str]:
     sections = _sections_by_heading(verification.text)
     test_command = "missing"
     manual_notes = "missing"
+    recorded_sections = {
+        _normalize_heading(alias) for alias in HEADING_ALIASES["commands"] + HEADING_ALIASES["manual_review"]
+    }
     for heading, lines in sections.items():
+        if heading not in recorded_sections:
+            continue
         has_substantive = _section_has_substantive_content(lines)
         body = "\n".join(lines)
         if ("command" in heading or "test" in heading) and has_substantive:
@@ -361,16 +403,6 @@ def _verification_readiness(verification: InputReadiness) -> dict[str, str]:
             manual_notes = "present"
 
     return {"test_command": test_command, "manual_notes": manual_notes}
-
-
-def _has_test_exception_rationale(
-    *,
-    test_contract: InputReadiness,
-) -> bool:
-    text = _non_placeholder_text(test_contract.text if test_contract.readable else "")
-    if not text or not NOT_RUN_RE.search(text):
-        return False
-    return bool(RATIONALE_RE.search(text))
 
 
 def _has_unrationalized_not_run_text(*inputs: InputReadiness) -> bool:
@@ -391,7 +423,6 @@ def _findings(
     evidence: InputReadiness,
     acceptance_sections: dict[str, SectionReadiness],
     test_sections: dict[str, SectionReadiness],
-    evidence_sections: dict[str, SectionReadiness],
     preflight: InputReadiness,
 ) -> list[Finding]:
     findings: list[Finding] = []
@@ -412,12 +443,10 @@ def _findings(
     if acceptance.present and acceptance.readable and not requirements.ready and not contract_has_substantive_section:
         findings.append(Finding("blocker", "no usable acceptance or test-contract content is available."))
 
-    exception_rationale = _has_test_exception_rationale(
-        test_contract=test_contract,
-    )
     desired = test_sections["desired"]
-    if not desired.ready and not exception_rationale:
-        findings.append(Finding("blocker", f"desired behavior tests are {desired.message}."))
+    if not test_plan_is_ready(test_contract.text):
+        detail = "too vague to use" if desired.ready else desired.message
+        findings.append(Finding("blocker", f"desired behavior tests are {detail}."))
 
     for key, message in (
         ("characterization", "characterization tests"),
@@ -432,11 +461,9 @@ def _findings(
         findings.append(Finding("warning", "test exceptions / not-run rationale is missing."))
 
     if not evidence.present:
-        findings.append(Finding("warning", "evidence expectations are missing."))
+        findings.append(Finding("warning", "evidence.md is missing."))
     elif not evidence.readable:
-        findings.append(Finding("warning", "evidence expectations are unreadable."))
-    elif not evidence_sections["evidence"].ready:
-        findings.append(Finding("warning", f"evidence expectations are {evidence_sections['evidence'].message}."))
+        findings.append(Finding("warning", "evidence.md is unreadable."))
 
     if not signals.get("detected_test_frameworks"):
         findings.append(
@@ -477,8 +504,6 @@ def _recommended_actions(findings: list[Finding]) -> list[str]:
         actions.append("Add negative and edge case test intent.")
     if any("not-run" in finding.message for finding in warnings):
         actions.append("Record the check as not run in verification.md and explain why.")
-    if any("evidence expectations" in finding.message for finding in warnings):
-        actions.append("Record the expected implementation and verification evidence in evidence.md.")
     if any("no test framework" in finding.message for finding in warnings):
         actions.append("Confirm the intended test framework or manual test path.")
     if not actions:
@@ -555,15 +580,17 @@ def _render_report(
             "",
             "## Verification Record",
             "",
+            "- Record actual results after implementation. An unused template is expected before work.",
             _presence_line(verification_input),
             _section_line(verification_sections["commands"]),
+            _section_line(verification_sections["legacy_plan"]),
             _section_line(verification_sections["results"]),
             _section_line(verification_sections["not_run"]),
             _section_line(verification_sections["manual_review"]),
             f"- Test command marker: {verification['test_command']}",
             f"- Manual verification notes: {verification['manual_notes']}",
             "",
-            "## Evidence Expectations",
+            "## Evidence Record",
             "",
             _presence_line(evidence),
             _section_line(evidence_sections["evidence"]),
@@ -609,7 +636,7 @@ def _summarize(findings: list[Finding]) -> str:
 def run_test_contract_review(root: Path, task_slug: str, *, dry_run: bool = False, force: bool = False) -> tuple[int, list[str]]:
     harness_root = root / ".harness"
     if not harness_root.is_dir() or not (harness_root / "config.yaml").is_file() or not (harness_root / "manifest.json").is_file():
-        return 1, ["AI SDLC Harness is not initialized. Run `ai-sdlc init` from the project root."]
+        return 1, ["Evidence Harness is not initialized. Run `evidence-harness init` from the project root."]
 
     try:
         _validate_task_slug(task_slug)
@@ -619,7 +646,7 @@ def run_test_contract_review(root: Path, task_slug: str, *, dry_run: bool = Fals
     task_dir = _task_dir_path(task_slug)
     task_target = resolve_under_root(root, task_dir)
     if not task_target.is_dir():
-        return 1, [f"Task folder does not exist: {task_dir.as_posix()}. Run `ai-sdlc task start` first."]
+        return 1, [f"Task folder does not exist: {task_dir.as_posix()}. Run `evidence-harness task start` first."]
 
     review_path = _review_path(task_slug)
     try:
@@ -691,7 +718,6 @@ def run_test_contract_review(root: Path, task_slug: str, *, dry_run: bool = Fals
         evidence=evidence,
         acceptance_sections=acceptance_sections,
         test_sections=test_sections,
-        evidence_sections=evidence_sections,
         preflight=preflight,
     )
     generated_at = _timestamp()

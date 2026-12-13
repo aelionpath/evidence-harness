@@ -4,21 +4,26 @@ from __future__ import annotations
 
 from pathlib import PurePosixPath
 
-PRODUCT_NAME = "AI SDLC Harness"
+PRODUCT_NAME = "Evidence Harness"
 PACKAGE_NAME = "ai-sdlc-harness"
 IMPORT_NAME = "ai_sdlc_harness"
-CLI_COMMAND = "ai-sdlc"
+CLI_COMMAND = "evidence-harness"
+LEGACY_CLI_COMMAND = "ai-sdlc"
 HARNESS_DIR = ".harness"
-HARNESS_VERSION = "1.1.0"
+HARNESS_VERSION = "1.2.0"
 TEMPLATE_VERSION = "1.0.0"
 DEFAULT_ADOPTION_SCOPE = "task-local"
 
 AGENT_CHOICES = ("none", "codex", "claude-code", "gemini-cli", "both")
 
-ADAPTER_ARTIFACT_PATHS = (
-    PurePosixPath(".agents/skills/ai-sdlc-harness/SKILL.md"),
-    PurePosixPath(".claude/skills/ai-sdlc-harness/SKILL.md"),
-    PurePosixPath(".gemini/skills/ai-sdlc-harness/SKILL.md"),
+ADAPTER_SKILL_ID = "evidence-harness"
+ADAPTER_ARTIFACT_PATHS = tuple(
+    PurePosixPath(agent_directory, "skills", ADAPTER_SKILL_ID, "SKILL.md")
+    for agent_directory in (".agents", ".claude", ".gemini")
+)
+LEGACY_ADAPTER_ARTIFACT_PATHS = tuple(
+    path.parent.with_name("ai-sdlc-harness") / path.name
+    for path in ADAPTER_ARTIFACT_PATHS
 )
 
 DEFAULT_SELECTED_PACKS: tuple[str, ...] = ()

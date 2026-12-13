@@ -38,9 +38,9 @@ FORBIDDEN_WHEEL_DIRS = (
     "examples",
 )
 ADAPTER_PATHS = (
-    ".agents/skills/ai-sdlc-harness/SKILL.md",
-    ".claude/skills/ai-sdlc-harness/SKILL.md",
-    ".gemini/skills/ai-sdlc-harness/SKILL.md",
+    ".agents/skills/evidence-harness/SKILL.md",
+    ".claude/skills/evidence-harness/SKILL.md",
+    ".gemini/skills/evidence-harness/SKILL.md",
 )
 
 
@@ -69,12 +69,12 @@ def _run(
     return result
 
 
-def _venv_executables(venv_root: Path) -> tuple[Path, Path]:
+def _venv_executables(venv_root: Path) -> tuple[Path, Path, Path]:
     if os.name == "nt":
         scripts = venv_root / "Scripts"
-        return scripts / "python.exe", scripts / "ai-sdlc.exe"
+        return scripts / "python.exe", scripts / "evidence-harness.exe", scripts / "ai-sdlc.exe"
     scripts = venv_root / "bin"
-    return scripts / "python", scripts / "ai-sdlc"
+    return scripts / "python", scripts / "evidence-harness", scripts / "ai-sdlc"
 
 
 def _wheel_payload_parts(member: str) -> tuple[str, ...]:
@@ -199,40 +199,12 @@ Keep the module and verification deterministic and local.
 
 ## Regression Tests
 
-- Run Harness status, validation, integrity, and installed-package checks.
+- Run `python -m unittest discover -s tests -v` and check the exact imported value.
 
 ## Negative And Edge Cases
 
 - An unmanaged adapter collision must block all adapter writes.
 - No additional manual-only check is required because the bounded behavior is covered automatically.
-""",
-        "verification.md": """# Verification
-
-## Commands And Checks Run
-
-- None before implementation.
-
-## Results
-
-- No checks run before implementation.
-
-## Not Run / Why
-
-- `python -m unittest discover -s tests -v` was not run because the target module does not exist yet.
-
-## Manual Review Notes
-
-- Review the generated workset before creating the target module.
-""",
-        "evidence.md": """# Evidence
-
-## Final Evidence
-
-Expected evidence after implementation: the target module, the exact focused command, and its observed result.
-
-## Generated Or Updated Artifacts
-
-- Expected target: `demo.py`.
 """,
     }
     for filename, content in contents.items():
@@ -339,6 +311,8 @@ def test_built_wheel_runs_complete_workflow_outside_source_checkout(project_tmp)
         names = set(archive.namelist())
     payload_paths = {_wheel_payload_parts(name) for name in names}
     assert "ai_sdlc_harness/cli.py" in names
+    assert "ai_sdlc_harness/closeout.py" in names
+    assert "ai_sdlc_harness/task_guidance.py" in names
     for relative in PACKAGE_DATA_FILES:
         assert PurePosixPath(relative).parts in payload_paths
     for relative in FORBIDDEN_WHEEL_FILES:
@@ -348,7 +322,7 @@ def test_built_wheel_runs_complete_workflow_outside_source_checkout(project_tmp)
         assert not any(path[: len(prefix)] == prefix for path in payload_paths)
 
     venv.EnvBuilder(with_pip=True, clear=True).create(venv_root)
-    venv_python, cli = _venv_executables(venv_root)
+    venv_python, cli, compatibility_cli = _venv_executables(venv_root)
     _copy_pyyaml_into_venv(venv_python)
     _run(
         [
@@ -411,8 +385,14 @@ def test_built_wheel_runs_complete_workflow_outside_source_checkout(project_tmp)
     root_instructions.write_bytes(b"user-owned root instructions\n")
 
     version = _run([str(cli), "--version"], cwd=target_repo, env=clean_env)
-    assert version.stdout.strip() == "ai-sdlc 1.1.0"
-    _run([str(cli), "init"], cwd=target_repo, env=clean_env)
+    assert version.stdout.strip() == "evidence-harness 1.2.0"
+    legacy_version = _run([str(compatibility_cli), "--version"], cwd=target_repo, env=clean_env)
+    assert legacy_version.stdout.strip() == "ai-sdlc 1.2.0"
+    for launcher, name in ((cli, "evidence-harness"), (compatibility_cli, "ai-sdlc")):
+        help_output = _run([str(launcher), "--help"], cwd=target_repo, env=clean_env).stdout
+        assert help_output.startswith(f"usage: {name} ")
+        assert "Evidence Harness" in help_output
+    _run([str(compatibility_cli), "init"], cwd=target_repo, env=clean_env)
 
     collision = target_repo / ADAPTER_PATHS[0]
     collision.parent.mkdir(parents=True)
@@ -440,7 +420,8 @@ def test_built_wheel_runs_complete_workflow_outside_source_checkout(project_tmp)
     )
     skills = [(target_repo / path).read_bytes() for path in ADAPTER_PATHS]
     assert skills[0] == skills[1] == skills[2]
-    assert b"name: ai-sdlc-harness" in skills[0]
+    assert b"name: evidence-harness" in skills[0]
+    assert b"follow Conversational Closeout in the workset" in skills[0]
     assert root_instructions.read_bytes() == b"user-owned root instructions\n"
     assert not (target_repo / "CLAUDE.md").exists()
     assert not (target_repo / "GEMINI.md").exists()
@@ -530,13 +511,12 @@ class DemoTest(unittest.TestCase):
     )
     stale_document = json.loads(stale.stdout)
     assert stale_document["lineage"]["preflight"] == "stale"
-    assert stale_document["next_actions"][0]["command"] == f"ai-sdlc preflight --task {SLUG}"
+    assert stale_document["next_actions"][0]["command"] == f"evidence-harness preflight --task {SLUG}"
 
     for command in (
         "preflight",
         "spec",
         "test-contract",
-        "generate",
         "evidence",
         "validate",
     ):
@@ -546,6 +526,19 @@ class DemoTest(unittest.TestCase):
             env=clean_env,
         )
 
+    stale_handoff = json.loads(
+        _run(
+            [str(cli), "status", "--task", SLUG, "--json"], cwd=target_repo, env=clean_env
+        ).stdout
+    )
+    assert set(stale_handoff["lineage"].values()) == {"fresh"}
+    assert stale_handoff["phase"] == "implementation_handoff"
+    assert stale_handoff["outcome"] == "NEXT"
+    assert stale_handoff["next_actions"][0]["command"] == f"evidence-harness generate --task {SLUG}"
+
+    for command in ("generate", "evidence", "validate"):
+        _run([str(cli), command, "--task", SLUG], cwd=target_repo, env=clean_env)
+
     final_status = _run(
         [str(cli), "status", "--task", SLUG],
         cwd=target_repo,
@@ -553,5 +546,32 @@ class DemoTest(unittest.TestCase):
     )
     assert "phase: complete" in final_status.stdout
     assert "outcome: COMPLETE" in final_status.stdout
-    verification = _run([str(cli), "verify"], cwd=target_repo, env=clean_env)
-    assert verification.stdout.strip() == "AI SDLC Harness verification passed"
+    verification = _run([str(compatibility_cli), "verify"], cwd=target_repo, env=clean_env)
+    assert verification.stdout.strip() == "Evidence Harness verification passed"
+
+    def closeout_status():
+        return json.loads(_run(
+            [str(cli), "status", "--task", SLUG, "--json", "--schema-version", "2"],
+            cwd=target_repo,
+            env=clean_env,
+        ).stdout)
+
+    revision = closeout_status()["closeout"]["task_revision"]
+    workset = (task_dir / "generated" / "agent-workset.md").read_text(encoding="utf-8")
+    assert "## Conversational Closeout" in workset
+    # Simulate recording the developer's report of the check run above and their decision.
+    with (task_dir / "verification.md").open("a", encoding="utf-8") as stream:
+        stream.write(
+            "\n## Verification Results\n\n- Developer-reported passed: "
+            f"python -m unittest discover -s tests -v (task revision `{revision}`).\n"
+        )
+    with (task_dir / "task.md").open("a", encoding="utf-8") as stream:
+        stream.write(f"\n## Review Decisions\n\n- Developer decision: accepted (task revision `{revision}`).\n")
+    for producer in ("preflight", "spec", "test-contract", "generate", "evidence", "validate"):
+        state = closeout_status()
+        assert state["next_actions"][0]["command"] == f"evidence-harness {producer} --task {SLUG}"
+        _run([str(cli), producer, "--task", SLUG], cwd=target_repo, env=clean_env)
+    closed = closeout_status()
+    assert closed["outcome"] == "COMPLETE"
+    assert closed["validation_clean"] is closed["integrity_clean"] is True
+    assert closed["closeout"]["task_revision"] == revision

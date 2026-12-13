@@ -12,7 +12,7 @@ TODO: Record tests/checks run, results, and any expected tests/checks not run.
 
 TODO: Record material dependency, security-relevant configuration, privilege/capability, or sensitive-surface changes and their review evidence.
 
-TODO: Record decisions, known gaps, risk acceptances, manual follow-up, and relevant references.
+TODO: Record decisions, known gaps, risk acceptances, manual follow-up, and relevant references. Record new ownership by role, using developer for implementation and requester for decisions owned by the person requesting the work. Preserve quoted evidence as recorded.
 
 ## Generated Or Updated Artifacts
 

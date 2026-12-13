@@ -214,7 +214,7 @@ def test_test_contract_fails_before_init(project_tmp):
     code, messages = run_test_contract_review(project_tmp, "missing-task")
 
     assert code == 1
-    assert "Run `ai-sdlc init`" in messages[0]
+    assert "Run `evidence-harness init`" in messages[0]
 
 
 def test_test_contract_fails_if_task_does_not_exist(project_tmp):
@@ -256,7 +256,7 @@ def test_test_contract_creates_review_with_signals_and_readiness(project_tmp):
         "## Test Intent Readiness",
         "## Regression / Negative Coverage",
         "## Verification Record",
-        "## Evidence Expectations",
+        "## Evidence Record",
         "## Repository Signals",
         "## Findings",
         "## Recommended Next Actions",
@@ -284,7 +284,7 @@ def test_test_contract_creates_review_with_signals_and_readiness(project_tmp):
     assert "- commands and checks run: present=yes; readiness=substantive" in text
     assert "- observed results: present=yes; readiness=substantive" in text
     assert "- manual review checks: present=yes; readiness=substantive" in text
-    assert "- evidence expectations: present=yes; readiness=substantive" in text
+    assert "- implementation record: present=yes; readiness=substantive" in text
     assert "- Test command marker: present" in text
     assert "- Manual verification notes: present" in text
     assert "info: no tests were run by this command." in text
@@ -343,15 +343,21 @@ def test_test_contract_recognizes_older_heading_fallbacks(project_tmp):
     assert "- requirements / acceptance criteria: present=yes; readiness=substantive" in text
     assert "- protected behavior / non-goals: present=yes; readiness=substantive" in text
     assert "- desired behavior tests: present=yes; readiness=substantive" in text
-    assert "- commands and checks run: present=yes; readiness=substantive" in text
+    assert "- commands and checks run: present=no; readiness=section missing" in text
+    assert "- planned commands (legacy heading): present=yes; readiness=substantive" in text
+    assert "- Test command marker: missing" in text
     assert "- observed results: present=yes; readiness=substantive" in text
     assert "- manual review checks: present=yes; readiness=substantive" in text
-    assert "- evidence expectations: present=yes; readiness=substantive" in text
+    assert "- implementation record: present=yes; readiness=substantive" in text
     assert "blocker:" not in text
 
 
 def test_test_contract_warns_for_missing_ci_framework_and_unfilled_sections(project_tmp):
     slug = _start_sample_task(project_tmp)
+    template = _task_path(project_tmp, slug, "test-contract.md").read_text(encoding="utf-8")
+    assert "> Guidance:" in template
+    assert "TODO" not in template
+    assert not test_contract_module.test_plan_is_ready(template)
 
     code, _ = run_test_contract_review(project_tmp, slug)
 
@@ -360,14 +366,14 @@ def test_test_contract_warns_for_missing_ci_framework_and_unfilled_sections(proj
     assert "warning: no recognized test-framework signal detected." in text
     assert "warning: no CI detected." in text
     assert "warning: protected behavior / non-goals are TODO-only." in text
-    assert "warning: characterization tests are TODO-only." in text
-    assert "warning: regression tests are TODO-only." in text
-    assert "warning: negative / edge-case tests are TODO-only." in text
+    assert "warning: characterization tests are empty." in text
+    assert "warning: regression tests are empty." in text
+    assert "warning: negative / edge-case tests are empty." in text
     assert "warning: verification commands are missing." not in text
     assert "warning: expected results or manual review checks are missing." not in text
-    assert "warning: evidence expectations are TODO-only." in text
+    assert "warning: evidence expectations are TODO-only." not in text
     assert "blocker: requirements / acceptance criteria are TODO-only." in text
-    assert "blocker: desired behavior tests are TODO-only." in text
+    assert "blocker: desired behavior tests are empty." in text
     assert "blocker: no usable acceptance or test-contract content is available." in text
 
 
@@ -405,7 +411,7 @@ def test_test_contract_reports_missing_empty_and_unreadable_inputs_as_findings(p
     assert "blocker: requirements / acceptance criteria are section missing." in text
     assert "blocker: desired behavior tests are missing." in text
     assert "blocker: no usable acceptance or test-contract content is available." in text
-    assert "warning: evidence expectations are unreadable." in text
+    assert "warning: evidence.md is unreadable." in text
 
 
 def test_test_contract_allows_missing_desired_tests_with_rationale_and_manual_path(project_tmp):
@@ -602,7 +608,7 @@ def test_verify_passes_after_test_contract_review(project_tmp):
     code, messages = verify_project(project_tmp)
 
     assert code == 0
-    assert messages == ["AI SDLC Harness verification passed"]
+    assert messages == ["Evidence Harness verification passed"]
 
 
 def test_verify_fails_when_manifest_managed_test_contract_review_is_missing(project_tmp):

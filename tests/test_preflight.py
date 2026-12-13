@@ -215,7 +215,7 @@ def test_preflight_fails_before_init(project_tmp):
     code, messages = run_preflight(project_tmp, "missing-task")
 
     assert code == 1
-    assert "Run `ai-sdlc init`" in messages[0]
+    assert "Run `evidence-harness init`" in messages[0]
 
 
 def test_preflight_fails_if_task_does_not_exist(project_tmp):
@@ -293,7 +293,8 @@ def test_preflight_creates_report_with_signals_packs_and_readiness(project_tmp):
     assert "warning: protected behavior and non-goals are todo only." in text
     assert "warning: security/privacy risk surface is unknown or still TODO." in text
     assert "warning: test intent is missing or still TODO." in text
-    assert "warning: no verification commands or checks are recorded as run." in text
+    assert "Record checks run and observed results after implementation." in text
+    assert "warning: no verification commands or checks are recorded as run." not in text
     assert "warning: no recognized test-framework signal detected." in text
     assert "warning: no CI detected." in text
     assert "info: preflight uses shallow section and marker-based checks only." in text
@@ -531,7 +532,7 @@ def test_verify_passes_after_preflight(project_tmp):
     code, messages = verify_project(project_tmp)
 
     assert code == 0
-    assert messages == ["AI SDLC Harness verification passed"]
+    assert messages == ["Evidence Harness verification passed"]
 
 
 def test_verify_fails_when_manifest_managed_preflight_is_missing(project_tmp):

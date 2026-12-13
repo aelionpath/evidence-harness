@@ -82,6 +82,9 @@ def test_exact_generate_owned_output_paths_are_manifest_eligible(path):
         ".agents/skills/ai-sdlc-harness/SKILL.md",
         ".claude/skills/ai-sdlc-harness/SKILL.md",
         ".gemini/skills/ai-sdlc-harness/SKILL.md",
+        ".agents/skills/evidence-harness/SKILL.md",
+        ".claude/skills/evidence-harness/SKILL.md",
+        ".gemini/skills/evidence-harness/SKILL.md",
     ],
 )
 def test_exact_adapter_output_paths_are_manifest_eligible(path):

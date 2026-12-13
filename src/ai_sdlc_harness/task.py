@@ -1,4 +1,4 @@
-"""Implementation of ``ai-sdlc task start``."""
+"""Implementation of ``evidence-harness task start``."""
 
 from __future__ import annotations
 
@@ -183,7 +183,7 @@ def _filenames_to_render(
 def start_task(root: Path, title: str, *, dry_run: bool = False, force: bool = False) -> tuple[int, list[str]]:
     harness_root = root / ".harness"
     if not harness_root.is_dir() or not (harness_root / "config.yaml").is_file() or not (harness_root / "manifest.json").is_file():
-        return 1, ["AI SDLC Harness is not initialized. Run `ai-sdlc init` from the project root."]
+        return 1, ["Evidence Harness is not initialized. Run `evidence-harness init` from the project root."]
 
     try:
         slug = task_slug_from_title(title)

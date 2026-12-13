@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for considering a contribution to AI SDLC Harness.
+Thanks for considering a contribution to Evidence Harness.
 
 Keep changes focused on the implemented CLI scaffold, safe file handling, documentation, and tests unless a broader capability or behavior change has been explicitly accepted.
 
@@ -54,7 +54,7 @@ Export the public surface into a separate review checkout before release or rele
 Run tests from the exported public repo before release or release-candidate review:
 
 ```bash
-cd ..\ai-sdlc-harness
+cd ..\evidence-harness
 py -m pytest -p no:cacheprovider
 ```
 

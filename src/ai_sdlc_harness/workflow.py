@@ -17,6 +17,7 @@ from typing import Mapping
 
 import yaml
 
+from .closeout import evidence_verification_stale, task_revision
 from .constants import (
     AGENT_WORKSET_FILENAME,
     CONTEXT_MANIFEST_FILENAME,
@@ -26,10 +27,12 @@ from .constants import (
     TASK_GENERATED_DIRNAME,
     TASK_SLUG_PATTERN,
 )
-from .context import FindingLevel, FreshnessState
-from .files import PathSafetyError, resolve_managed_output_under_root
-from .lineage import LineageResolutionResult, resolve_derived_freshness
+from .context import ContextFinding, FindingLevel, FreshnessState
+from .files import PathSafetyError, resolve_managed_output_under_root, sha256_bytes
+from .generate import inspect_handoff_snapshot
+from .lineage import StalenessCause, resolve_derived_freshness
 from .manifest import ManifestValidationError, load_manifest_model
+from .test_contract import test_plan_is_ready
 from .validation import (
     ArtifactStatus,
     ValidationCurrentnessResult,
@@ -50,6 +53,10 @@ LINEAGE_KEYS = (
     "requirements_projection",
     "preflight",
     "test_contract_review",
+)
+_TASK_DEFINITION_SECTIONS = (
+    ("task.md", "Implementation Boundary"),
+    ("acceptance.md", "Requirements And Acceptance Criteria"),
 )
 _FINDING_LIMIT = 5
 
@@ -91,6 +98,11 @@ class WorkflowActionKind(str, Enum):
     HUMAN = "human"
 
 
+class WorkflowActionAuthority(str, Enum):
+    WORK_WITHIN_EXISTING_AUTHORIZATION = "work_within_existing_authorization"
+    HUMAN_DECISION = "human_decision"
+
+
 class WorkflowArtifactState(str, Enum):
     MISSING = "missing"
     PRESENT = "present"
@@ -107,15 +119,20 @@ class WorkflowAction:
     kind: WorkflowActionKind
     text: str
     command: str | None = None
+    authority: WorkflowActionAuthority | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, WorkflowActionKind):
             raise TypeError("workflow action kind must use WorkflowActionKind")
         if not isinstance(self.text, str) or not self.text:
             raise ValueError("workflow action text must be non-empty")
+        if self.authority is not None and not isinstance(self.authority, WorkflowActionAuthority):
+            raise TypeError("workflow action authority must use WorkflowActionAuthority")
         if self.kind is WorkflowActionKind.COMMAND:
             if not isinstance(self.command, str) or not self.command:
                 raise ValueError("command workflow action requires a command")
+            if self.authority is not None:
+                raise ValueError("command workflow action must not specify human action authority")
         elif self.command is not None:
             raise ValueError("human workflow action must not contain a command")
 
@@ -141,6 +158,12 @@ class WorkflowFinding:
 
 
 @dataclass(frozen=True)
+class TaskDefinitionGap:
+    path: PurePosixPath
+    section: str
+
+
+@dataclass(frozen=True)
 class WorkflowState:
     initialized: bool
     available_tasks: tuple[str, ...]
@@ -158,6 +181,9 @@ class WorkflowState:
     validation_warning_count: int | None
     integrity_clean: bool | None
     findings: tuple[WorkflowFinding, ...]
+    preflight_stale_causes: tuple[StalenessCause, ...] = ()
+    task_definition_gaps: tuple[TaskDefinitionGap, ...] = ()
+    closeout_revision: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.available_tasks, tuple):
@@ -203,8 +229,10 @@ def _action(command: str, text: str | None = None) -> WorkflowAction:
     return WorkflowAction(WorkflowActionKind.COMMAND, text or command, command)
 
 
-def _human(text: str) -> WorkflowAction:
-    return WorkflowAction(WorkflowActionKind.HUMAN, text)
+def _human(
+    text: str, *, authority: WorkflowActionAuthority = WorkflowActionAuthority.HUMAN_DECISION
+) -> WorkflowAction:
+    return WorkflowAction(WorkflowActionKind.HUMAN, text, authority=authority)
 
 
 def _state(
@@ -225,6 +253,9 @@ def _state(
     validation_warning_count: int | None = None,
     integrity_clean: bool | None = None,
     findings: tuple[WorkflowFinding, ...] = (),
+    preflight_stale_causes: tuple[StalenessCause, ...] = (),
+    task_definition_gaps: tuple[TaskDefinitionGap, ...] = (),
+    closeout_revision: str | None = None,
 ) -> WorkflowState:
     return WorkflowState(
         initialized=initialized,
@@ -243,6 +274,9 @@ def _state(
         validation_warning_count=validation_warning_count,
         integrity_clean=integrity_clean,
         findings=findings,
+        preflight_stale_causes=preflight_stale_causes,
+        task_definition_gaps=task_definition_gaps,
+        closeout_revision=closeout_revision,
     )
 
 
@@ -336,11 +370,12 @@ def _inspect_initialization(root: Path) -> tuple[str, WorkflowFinding | None]:
     return "ready", None
 
 
-def _task_source_safety_findings(
+def _inspect_task_sources(
     root: Path, task_slug: str
-) -> tuple[WorkflowFinding, ...]:
-    """Reject unsafe/non-regular source paths without treating absence as drift."""
+) -> tuple[dict[str, str | None], tuple[WorkflowFinding, ...]]:
+    """Capture exact task-source hashes, using None for a safely absent file."""
 
+    hashes: dict[str, str | None] = {}
     findings: list[WorkflowFinding] = []
     task_root = PurePosixPath(HARNESS_DIR) / "tasks" / task_slug
     for filename in TASK_ARTIFACT_FILENAMES:
@@ -348,10 +383,13 @@ def _task_source_safety_findings(
         try:
             target = resolve_managed_output_under_root(root, path)
             if not target.exists():
+                hashes[path.as_posix()] = None
                 continue
             if not target.is_file():
                 raise PathSafetyError("Task source must be a regular file")
-            target.read_bytes().decode("utf-8")
+            content = target.read_bytes()
+            content.decode("utf-8")
+            hashes[path.as_posix()] = sha256_bytes(content)
         except (OSError, RuntimeError, UnicodeError, PathSafetyError):
             findings.append(
                 WorkflowFinding(
@@ -361,7 +399,7 @@ def _task_source_safety_findings(
                     path.as_posix(),
                 )
             )
-    return _bounded_findings(tuple(findings))
+    return hashes, _bounded_findings(tuple(findings))
 
 
 def _sanitize_integrity_message(root: Path, message: str) -> str:
@@ -388,7 +426,7 @@ def _bounded_findings(findings: tuple[WorkflowFinding, ...]) -> tuple[WorkflowFi
 
 
 def _integrity_findings(root: Path, messages: list[str]) -> tuple[WorkflowFinding, ...]:
-    details = messages[1:] if messages and messages[0].startswith("AI SDLC Harness") else messages
+    details = messages[1:] if messages and messages[0].startswith("Evidence Harness") else messages
     findings = tuple(
         WorkflowFinding(
             f"repository_integrity_{index}",
@@ -459,18 +497,15 @@ def _section_has_substantive_content(text: str, heading: str) -> bool:
     return False
 
 
-def _workflow_source_substantive(status: ArtifactStatus) -> bool:
-    if not status.present or not status.readable:
-        return False
-    if status.filename == "task.md":
-        return _section_has_substantive_content(
-            status.text, "Implementation Boundary"
-        )
-    if status.filename == "acceptance.md":
-        return _section_has_substantive_content(
-            status.text, "Requirements And Acceptance Criteria"
-        )
-    return status.substantive
+def _task_definition_gaps(inspection: ValidationInspectionResult) -> tuple[TaskDefinitionGap, ...]:
+    gaps = []
+    for filename, section in _TASK_DEFINITION_SECTIONS:
+        artifact = _artifact_by_name(inspection, filename)
+        if not (
+            artifact.present and artifact.readable and _section_has_substantive_content(artifact.text, section)
+        ):
+            gaps.append(TaskDefinitionGap(artifact.relative_path, section))
+    return tuple(gaps)
 
 
 def _human_gate_actions(
@@ -483,7 +518,7 @@ def _human_gate_actions(
     )
 
 
-def _lineage_findings(result: LineageResolutionResult) -> tuple[WorkflowFinding, ...]:
+def _context_findings(findings: tuple[ContextFinding, ...]) -> tuple[WorkflowFinding, ...]:
     converted = tuple(
         WorkflowFinding(
             finding.code,
@@ -495,7 +530,7 @@ def _lineage_findings(result: LineageResolutionResult) -> tuple[WorkflowFinding,
             finding.message,
             finding.path,
         )
-        for finding in result.findings
+        for finding in findings
         if finding.level in {FindingLevel.BLOCKER, FindingLevel.WARNING}
     )
     return _bounded_findings(converted)
@@ -549,7 +584,7 @@ def resolve_workflow_state(
             selected_task=None,
             phase=WorkflowPhase.UNINITIALIZED,
             outcome=WorkflowOutcomeCategory.NEXT,
-            next_actions=(_action("ai-sdlc init"),),
+            next_actions=(_action("evidence-harness init"),),
         )
     if initialization == "unsafe":
         assert initialization_finding is not None
@@ -572,7 +607,7 @@ def resolve_workflow_state(
         if TASK_SLUG_RE.fullmatch(selected_task) is None:
             raise WorkflowResolutionError(
                 "unsafe_task_slug",
-                "Task slug is unsafe; use the safe slug created by `ai-sdlc task start`.",
+                "Task slug is unsafe; use the safe slug created by `evidence-harness task start`.",
             )
         if selected_task not in available_tasks:
             raise WorkflowResolutionError(
@@ -590,7 +625,7 @@ def resolve_workflow_state(
             outcome=WorkflowOutcomeCategory.NEXT,
             next_actions=(
                 _action(
-                    'ai-sdlc task start "<task>"',
+                    'evidence-harness task start "<task>"',
                     "Start a task with a descriptive title.",
                 ),
             ),
@@ -604,14 +639,14 @@ def resolve_workflow_state(
             outcome=WorkflowOutcomeCategory.NEXT,
             next_actions=(
                 _action(
-                    "ai-sdlc status --task <slug>",
+                    "evidence-harness status --task <slug>",
                     "Choose one of the listed task slugs.",
                 ),
             ),
         )
 
     assert selected_task is not None
-    source_safety_findings = _task_source_safety_findings(root, selected_task)
+    source_hashes, source_safety_findings = _inspect_task_sources(root, selected_task)
     if source_safety_findings:
         return _state(
             initialized=True,
@@ -646,11 +681,7 @@ def resolve_workflow_state(
             ),
         )
 
-    task_gate = tuple(
-        name
-        for name in ("task.md", "acceptance.md")
-        if not _workflow_source_substantive(_artifact_by_name(inspection, name))
-    )
+    task_gate = _task_definition_gaps(inspection)
     if task_gate:
         return _state(
             initialized=True,
@@ -659,9 +690,10 @@ def resolve_workflow_state(
             phase=WorkflowPhase.TASK_DEFINITION,
             outcome=WorkflowOutcomeCategory.REVIEW_REQUIRED,
             next_actions=_human_gate_actions(
-                task_gate, f"ai-sdlc preflight --task {selected_task}"
+                tuple(gap.path.name for gap in task_gate), f"evidence-harness preflight --task {selected_task}"
             ),
             integrity_clean=None,
+            task_definition_gaps=task_gate,
         )
 
     try:
@@ -707,7 +739,7 @@ def resolve_workflow_state(
             ),
         )
     freshness = lineage.derived_freshness
-    lineage_findings = _lineage_findings(lineage)
+    lineage_findings = _context_findings(lineage.findings)
     if any(value is FreshnessState.UNKNOWN for value in freshness.values()) and any(
         finding.level is WorkflowFindingLevel.BLOCKER for finding in lineage_findings
     ):
@@ -721,10 +753,11 @@ def resolve_workflow_state(
             lineage_freshness=freshness,
             integrity_clean=None,
             findings=lineage_findings,
+            preflight_stale_causes=lineage.preflight_stale_causes,
         )
 
     if freshness["preflight"] is not FreshnessState.FRESH:
-        command = f"ai-sdlc preflight --task {selected_task}"
+        command = f"evidence-harness preflight --task {selected_task}"
         return _state(
             initialized=True,
             available_tasks=available_tasks,
@@ -735,13 +768,14 @@ def resolve_workflow_state(
             lineage_freshness=freshness,
             integrity_clean=None,
             findings=lineage_findings,
+            preflight_stale_causes=lineage.preflight_stale_causes,
         )
 
     if any(
         freshness[key] is not FreshnessState.FRESH
         for key in ("spec", "requirements_projection")
     ):
-        command = f"ai-sdlc spec --task {selected_task}"
+        command = f"evidence-harness spec --task {selected_task}"
         return _state(
             initialized=True,
             available_tasks=available_tasks,
@@ -754,20 +788,16 @@ def resolve_workflow_state(
             findings=lineage_findings,
         )
 
-    test_gate = tuple(
-        name
-        for name in ("test-contract.md", "verification.md")
-        if not _artifact_by_name(inspection, name).substantive
-    )
-    if test_gate:
+    if not test_plan_is_ready(_artifact_by_name(inspection, "test-contract.md").text):
         return _state(
             initialized=True,
             available_tasks=available_tasks,
             selected_task=selected_task,
             phase=WorkflowPhase.TEST_CONTRACT,
             outcome=WorkflowOutcomeCategory.REVIEW_REQUIRED,
-            next_actions=_human_gate_actions(
-                test_gate, f"ai-sdlc test-contract --task {selected_task}"
+            next_actions=(
+                _human("Describe a concrete planned check or a reasoned manual check in test-contract.md."),
+                _action(f"evidence-harness test-contract --task {selected_task}"),
             ),
             lineage_freshness=freshness,
             integrity_clean=None,
@@ -775,7 +805,7 @@ def resolve_workflow_state(
         )
 
     if freshness["test_contract_review"] is not FreshnessState.FRESH:
-        command = f"ai-sdlc test-contract --task {selected_task}"
+        command = f"evidence-harness test-contract --task {selected_task}"
         return _state(
             initialized=True,
             available_tasks=available_tasks,
@@ -815,22 +845,41 @@ def resolve_workflow_state(
             integrity_clean=None,
             findings=tuple(_artifact_finding(code, path) for code, path in unsafe_handoff),
         )
-    if WorkflowArtifactState.MISSING in {workset_state, context_state}:
-        command = f"ai-sdlc generate --task {selected_task}"
+    first_handoff_pending, handoff_finding = inspect_handoff_snapshot(root, selected_task, source_hashes)
+    missing_sources = tuple(path for path, digest in source_hashes.items() if digest is None)
+    if first_handoff_pending or handoff_finding is not None or missing_sources:
+        blocked = handoff_finding is not None and handoff_finding.level is FindingLevel.BLOCKER
+        if blocked:
+            outcome = WorkflowOutcomeCategory.BLOCKED
+            action = _human("Correct the reported generated handoff finding.")
+        elif missing_sources:
+            outcome = WorkflowOutcomeCategory.REVIEW_REQUIRED
+            action = _human(
+                f"Restore {', '.join(missing_sources)} and rerun evidence-harness status --task {selected_task}."
+            )
+            handoff_finding = None
+        else:
+            outcome = WorkflowOutcomeCategory.NEXT
+            action = _action(f"evidence-harness generate --task {selected_task}")
         return _state(
             initialized=True,
             available_tasks=available_tasks,
             selected_task=selected_task,
-            phase=WorkflowPhase.IMPLEMENTATION_HANDOFF,
-            outcome=WorkflowOutcomeCategory.NEXT,
-            next_actions=(_action(command),),
+            phase=WorkflowPhase.BLOCKED if blocked else WorkflowPhase.IMPLEMENTATION_HANDOFF,
+            outcome=outcome,
+            next_actions=(action,),
             lineage_freshness=freshness,
             generated_workset=workset_state,
             context_manifest=context_state,
-            integrity_clean=None,
-            findings=lineage_findings,
+            integrity_clean=False if blocked else None,
+            findings=(
+                _context_findings((handoff_finding, *lineage.findings))
+                if handoff_finding is not None
+                else lineage_findings
+            ),
         )
 
+    revision = task_revision(selected_task, {item.filename: item.text for item in inspection.task_artifacts})
     evidence = _artifact_by_name(inspection, "evidence.md")
     implementation_ready = (
         evidence.substantive
@@ -846,10 +895,13 @@ def resolve_workflow_state(
             outcome=WorkflowOutcomeCategory.REVIEW_REQUIRED,
             next_actions=(
                 _human(
-                    "Implement the task using the generated agent-workset.md handoff."
+                    "Inspect existing changes and the generated agent-workset.md handoff. "
+                    "Implement any remaining in-scope work.",
+                    authority=WorkflowActionAuthority.WORK_WITHIN_EXISTING_AUTHORIZATION,
                 ),
                 _human(
-                    "Record implementation evidence in evidence.md and verification results in verification.md."
+                    "Record implementation evidence in evidence.md and verification results in verification.md.",
+                    authority=WorkflowActionAuthority.WORK_WITHIN_EXISTING_AUTHORIZATION,
                 ),
             ),
             lineage_freshness=freshness,
@@ -857,6 +909,7 @@ def resolve_workflow_state(
             context_manifest=context_state,
             integrity_clean=None,
             findings=lineage_findings,
+            closeout_revision=revision,
         )
 
     evidence_path = task_root / EVIDENCE_REPORT_FILENAME
@@ -876,8 +929,12 @@ def resolve_workflow_state(
             integrity_clean=None,
             findings=(_artifact_finding("evidence_report_unsafe", evidence_path),),
         )
-    if evidence_state is WorkflowArtifactState.MISSING:
-        command = f"ai-sdlc evidence --task {selected_task}"
+    report = next(item for item in inspection.generated_reports if item.filename == EVIDENCE_REPORT_FILENAME)
+    verification = _artifact_by_name(inspection, "verification.md")
+    if evidence_state is WorkflowArtifactState.MISSING or evidence_verification_stale(
+        report.text, verification.text
+    ):
+        command = f"evidence-harness evidence --task {selected_task}"
         return _state(
             initialized=True,
             available_tasks=available_tasks,
@@ -891,6 +948,7 @@ def resolve_workflow_state(
             evidence_report=evidence_state,
             integrity_clean=None,
             findings=lineage_findings,
+            closeout_revision=revision,
         )
 
     try:
@@ -929,8 +987,9 @@ def resolve_workflow_state(
         evidence_report=evidence_state,
         validation_currentness=currentness.state,
         integrity_clean=True,
+        closeout_revision=revision,
     )
-    validate_command = f"ai-sdlc validate --task {selected_task}"
+    validate_command = f"evidence-harness validate --task {selected_task}"
     if currentness.state in {
         ValidationCurrentnessState.MISSING,
         ValidationCurrentnessState.STALE,

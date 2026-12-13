@@ -1,6 +1,6 @@
 # Core Concepts
 
-AI SDLC Harness is a repo-local control layer for bounded AI-assisted software work. It separates human intent from generated workflow outputs, derives the next valid action from current repository state, and preserves explicit human-review boundaries.
+Evidence Harness is a repo-local control layer for bounded AI-assisted software work. It separates human intent from generated workflow outputs, derives the next valid action from current repository state, and preserves explicit human-review boundaries.
 
 For a command-by-command walkthrough, see the [Quickstart](quickstart.md).
 
@@ -20,7 +20,7 @@ This image describes the underlying workflow. The output is organized for human 
 
 ## Trust Boundary
 
-AI SDLC Harness is a procedural control layer, not a security sandbox or runtime reference monitor. It deterministically structures and maintains the repository workflow record: authoritative task intent, bounded context, workflow state, validation currentness, verification and evidence expectations, human decision points, and agent-facing instructions and next actions. These controls define the intended operating envelope for the coding agent without reducing Harness to documentation alone.
+Evidence Harness is a procedural control layer, not a security sandbox or runtime reference monitor. It deterministically structures and maintains the repository workflow record: authoritative task intent, bounded context, workflow state, validation currentness, verification and evidence expectations, human decision points, and agent-facing instructions and next actions. These controls define the intended operating envelope for the coding agent without reducing Harness to documentation alone.
 
 Harness does not call a model or launch or orchestrate an agent. Harness workflow and authority boundaries are not security boundaries or technical restrictions on an already-running agent or its tools. Harness cannot prevent an agent, model, shell, IDE, or other execution environment from ignoring instructions, modifying out-of-scope files, running available commands, accessing data or secrets allowed by that environment, committing or pushing when credentials and repository permissions allow it, performing destructive actions, or interacting with deployment or production systems when separately authorized.
 
@@ -49,13 +49,13 @@ Human-owned task sources are authoritative inputs. A coding agent may draft or u
 
 ## Task
 
-A task is the Harness unit of work: one bounded change that a human wants to implement, verify, and review. `ai-sdlc task start` converts a human-readable title into a safe slug and creates the task's source artifacts under `.harness/tasks/<task-slug>/`.
+A task is the Harness unit of work: one bounded change that a human wants to implement, verify, and review. `evidence-harness task start` converts a human-readable title into a safe slug and creates the task's source artifacts under `.harness/tasks/<task-slug>/`.
 
-Task selection is explicit. If a repository has multiple tasks, use `ai-sdlc status --task <task-slug>`; the Harness does not persist or guess a hidden active task.
+Task selection is explicit. If a repository has multiple tasks, use `evidence-harness status --task <task-slug>`; the Harness does not persist or guess a hidden active task.
 
 ## Status, Phase, And Outcome
 
-`ai-sdlc status` is a read-only workflow resolver. It inspects current task files, generated-artifact freshness, validation currentness, and Harness integrity to derive:
+`evidence-harness status` is a read-only workflow resolver. It inspects current task files, generated-artifact freshness, validation currentness, and Harness integrity to derive:
 
 - the selected task and current phase
 - one outcome category
@@ -98,7 +98,7 @@ The illustrated bounds describe selected context and intended scope. They do not
 
 `evidence.md` records what changed and why. `verification.md` records checks actually run and their observed results. These are human-owned factual sources.
 
-`ai-sdlc evidence` generates `evidence-report.md` from that record. The report can identify missing or weak evidence, but it does not run tests or establish that a claim is true.
+`evidence-harness evidence` generates `evidence-report.md` from that record. The report can identify missing or weak evidence, but it does not run tests or establish that a claim is true.
 
 Evidence is not captured automatically: the coding agent or developer records factual sources as work proceeds, and Harness turns those records into review-readiness signals. The illustration below describes that recording practice. Harness does not intercept commands, observe every decision, or automatically record test output.
 
@@ -118,17 +118,17 @@ Scope is explicit: unselected files, unselected new files, external services, ru
 
 `report` exposes the existing workflow and separate-review records in a read-only local page. Refresh rereads existing inputs, and stale findings do not attach their old line numbers to the new candidate as if still current. The report helps the developer decide what to inspect or rerun; it neither performs those checks nor makes the acceptance decision.
 
-See the [walkthrough](quickstart.md#optional-review-the-candidate-in-a-fresh-session) and [record format](cli-reference.md#optional-separate-verification).
+See the [review commands and record format](cli-reference.md#optional-separate-verification).
 
 ## Validation Currentness
 
-`ai-sdlc validate` produces `validation-report.md` from a closed snapshot of task sources, generated dependencies, and bounded repository observations. Validation currentness can be `missing`, `current`, `stale`, `unknown`, or `invalid`.
+`evidence-harness validate` produces `validation-report.md` from a closed snapshot of task sources, generated dependencies, and bounded repository observations. Validation currentness can be `missing`, `current`, `stale`, `unknown`, or `invalid`.
 
 A clean, current validation means the recorded workflow inputs and outputs satisfy the Harness's deterministic checks. It does not mean the implementation itself has been proven correct, secure, compliant, approved, or ready to release.
 
 ## Manifest Integrity
 
-The main manifest records ownership and hashes for protected Harness files and generated artifacts. `ai-sdlc verify` checks structure, safe paths, and managed-file integrity.
+The main manifest records ownership and hashes for protected Harness files and generated artifacts. `evidence-harness verify` checks structure, safe paths, and managed-file integrity.
 
 Human-owned task source content remains editable; generated and control-plane files remain integrity subjects. Existing unmanaged files are not automatically claimed or overwritten.
 

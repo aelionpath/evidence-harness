@@ -142,7 +142,8 @@ def test_public_metadata_uses_release_identity():
     data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 
     assert data["build-system"]["requires"] == ["setuptools>=77.0.3", "wheel"]
-    assert data["project"]["version"] == "1.1.0"
+    assert data["project"]["name"] == "ai-sdlc-harness"
+    assert data["project"]["version"] == "1.2.0"
     assert data["project"]["requires-python"] == ">=3.11"
     assert data["project"]["license"] == "Apache-2.0"
     assert data["project"]["license-files"] == ["LICENSE", "NOTICE"]
@@ -153,12 +154,12 @@ def test_public_metadata_uses_release_identity():
         "wheel",
     ]
     assert data["project"]["urls"] == {
-        "Homepage": "https://github.com/aelionpath/ai-sdlc-harness",
-        "Repository": "https://github.com/aelionpath/ai-sdlc-harness",
-        "Documentation": "https://github.com/aelionpath/ai-sdlc-harness/tree/main/docs",
-        "Issues": "https://github.com/aelionpath/ai-sdlc-harness/issues",
-        "Changelog": "https://github.com/aelionpath/ai-sdlc-harness/releases",
-        "Security": "https://github.com/aelionpath/ai-sdlc-harness/security/policy",
+        "Homepage": "https://github.com/aelionpath/evidence-harness",
+        "Repository": "https://github.com/aelionpath/evidence-harness",
+        "Documentation": "https://github.com/aelionpath/evidence-harness/tree/main/docs",
+        "Issues": "https://github.com/aelionpath/evidence-harness/issues",
+        "Changelog": "https://github.com/aelionpath/evidence-harness/releases",
+        "Security": "https://github.com/aelionpath/evidence-harness/security/policy",
     }
     assert "Development Status :: 4 - Beta" not in data["project"]["classifiers"]
     assert "Development Status :: 3 - Alpha" not in data["project"]["classifiers"]
@@ -178,14 +179,31 @@ def test_public_installation_guidance_separates_users_from_contributors():
     for public_guide in (readme, quickstart):
         assert "uv tool install ai-sdlc-harness" in public_guide
         assert "pipx install ai-sdlc-harness" in public_guide
-        assert "ai-sdlc --version" in public_guide
+        assert "evidence-harness --version" in public_guide
         assert "python -m pip install -e" not in public_guide
-    assert "uv tool upgrade ai-sdlc-harness" in quickstart
-    assert "uv tool install ai-sdlc-harness==1.1.0" in quickstart
-    assert "uv tool uninstall ai-sdlc-harness" in quickstart
+    for guide in (readme, compatibility):
+        assert "`ai-sdlc`" in guide
+    assert "uv tool upgrade ai-sdlc-harness" in compatibility
+    assert "uv tool install ai-sdlc-harness==1.2.0" in compatibility
+    assert "uv tool uninstall ai-sdlc-harness" in compatibility
+    assert "compatibility.md#install-or-upgrade" in quickstart
     assert "python -m pip install -e \".[test]\"" in contributing
     for public_guide in (readme, quickstart, compatibility):
         assert "Package-registry publication is not part" not in public_guide
+
+
+def test_readme_opens_with_the_standalone_quickstart():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    quickstart = (ROOT / "docs/quickstart.md").read_text(encoding="utf-8")
+
+    assert re.search(r"^## (.+)$", readme, flags=re.MULTILINE)[1] == "Quickstart"
+    embedded = readme.split("## Quickstart\n\n", 1)[1]
+    embedded = embedded.split("\n\n[Back to top](#evidence-harness)", 1)[0]
+    embedded = re.sub(r"^### ", "## ", embedded, flags=re.MULTILINE)
+    embedded = embedded.replace("](docs/", "](")
+    standalone = quickstart.removeprefix("# Quickstart\n\n")
+
+    assert embedded.strip() == standalone.strip(), "Update the README Quickstart to match docs/quickstart.md."
 
 
 def test_public_guidance_explains_the_agent_harness_and_developer_roles():
@@ -195,26 +213,28 @@ def test_public_guidance_explains_the_agent_harness_and_developer_roles():
     flow = (ROOT / "docs/harness-flow.md").read_text(encoding="utf-8")
     cli_reference = (ROOT / "docs/cli-reference.md").read_text(encoding="utf-8")
 
-    assert "The coding agent does the work. Harness structures, guides, and records the workflow." in readme
-    assert "Coding agent = executor" in readme
-    assert "Developer = authority" in readme
+    assert "Implements the change and runs authorized checks." in readme
+    assert "Structures, guides, and records the workflow." in readme
+    assert "Owns intent, consequential decisions, and acceptance." in readme
     assert "without asking for approval after every command" in readme
 
-    assert "Work on task add-request-timeout-handling using the AI SDLC Harness workflow." in quickstart
-    assert "Routine `NEXT` steps do not each require separate human approval." in quickstart
-    assert "The coding agent performs the engineering work" in quickstart
+    assert "`evidence-harness init`" in quickstart
+    assert "`evidence-harness adapter install --help`" in quickstart
+    assert "Read the installed `SKILL.md`" in quickstart
+    assert "`evidence-harness status --task <slug> --json --schema-version 2`" in quickstart
+    assert "Stop when you need my decision or hit a blocker." in quickstart
 
     assert "## Roles And Authority" in concepts
     assert "human must manually author every artifact" in concepts
     assert "does not call, launch, or orchestrate the agent" in flow
-    assert "The coding agent, not Harness, performs those actions" in cli_reference
+    assert "The coding agent performs those actions" in cli_reference
 
 
 def test_public_guidance_explains_the_runtime_trust_boundary():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     concepts = (ROOT / "docs/concepts.md").read_text(encoding="utf-8")
 
-    assert "AI SDLC Harness is a control layer, not a security sandbox." in readme
+    assert "Evidence Harness is a control layer, not a security sandbox." in readme
     assert "Harness boundaries are not security boundaries." in readme
     assert "do not provide hard runtime enforcement" in readme
     assert "where technical prevention is required" in readme
@@ -261,9 +281,9 @@ def test_public_compatibility_distinguishes_support_from_real_agent_validation()
         matrix_row = next(line for line in compatibility.splitlines() if line.startswith(f"| {agent} |"))
         assert "**COMMUNITY VALIDATED**" not in matrix_row
     for path in (
-        ".agents/skills/ai-sdlc-harness/SKILL.md",
-        ".claude/skills/ai-sdlc-harness/SKILL.md",
-        ".gemini/skills/ai-sdlc-harness/SKILL.md",
+        ".agents/skills/evidence-harness/SKILL.md",
+        ".claude/skills/evidence-harness/SKILL.md",
+        ".gemini/skills/evidence-harness/SKILL.md",
     ):
         assert f"`{path}`" in compatibility
 
@@ -300,7 +320,7 @@ def test_public_security_guidance_uses_private_vulnerability_reporting():
     security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
 
     assert (
-        "https://github.com/aelionpath/ai-sdlc-harness/security/advisories/new"
+        "https://github.com/aelionpath/evidence-harness/security/advisories/new"
         in security
     )
     assert "exploit details in public issues" in security
@@ -434,9 +454,14 @@ def test_public_ci_distribution_and_required_jobs_are_non_publishing_and_fail_cl
     assert "python .github/audit_release_artifacts.py --verify \"$DIST_DIR\"" in commands
     assert 'python -m venv "$RUNNER_TEMP/wheel-venv"' in commands
     assert 'python -m venv "$RUNNER_TEMP/sdist-venv"' in commands
-    assert "ai-sdlc\" --version" in commands
-    assert "ai-sdlc\" --help" in commands
-    assert "ai-sdlc\" init" in commands
+    for artifact in ("wheel", "sdist"):
+        for cli in ("evidence-harness", "ai-sdlc"):
+            for flag in ("--version", "--help"):
+                assert f'{artifact}-venv/bin/{cli}" {flag}' in commands
+    assert 'wheel-venv/bin/evidence-harness" init' in commands
+    assert 'wheel-venv/bin/ai-sdlc" verify' in commands
+    assert 'sdist-venv/bin/ai-sdlc" init' in commands
+    assert 'sdist-venv/bin/evidence-harness" verify' in commands
     assert "upload" not in commands.lower()
     assert "publish" not in commands.lower()
 
@@ -464,7 +489,7 @@ def test_public_release_workflow_is_manual_only_and_approval_gated():
         "workflow_dispatch": {
             "inputs": {
                 "tag": {
-                    "description": "Existing reviewed release tag, for example v1.0.0",
+                    "description": "Existing reviewed release tag, for example v1.2.0",
                     "required": "true",
                     "type": "string",
                 }
@@ -547,13 +572,18 @@ def test_public_release_workflow_builds_once_and_reuses_exact_audited_bytes():
 def test_public_release_workflow_fails_closed_on_identity_and_existing_release():
     workflow_text = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
 
-    assert 'test "$GITHUB_REPOSITORY" = "aelionpath/ai-sdlc-harness"' in workflow_text
+    assert 'test "$GITHUB_REPOSITORY" = "aelionpath/evidence-harness"' in workflow_text
     assert "packaging.version" in workflow_text
     assert "git ls-remote --exit-code --tags origin" in workflow_text
     assert "git rev-parse \"${RELEASE_TAG}^{commit}\"" in workflow_text
     assert "git merge-base --is-ancestor" in workflow_text
     assert "git checkout --detach" in workflow_text
-    assert "ai-sdlc ${PROJECT_VERSION}" in workflow_text
+    for artifact in ("wheel", "sdist"):
+        for cli in ("evidence-harness", "ai-sdlc"):
+            assert f'{artifact}-venv/bin/{cli}" --version)' in workflow_text
+            assert f'{cli} ${{PROJECT_VERSION}}' in workflow_text
+            assert f'{artifact}-venv/bin/{cli}" --help' in workflow_text
+    assert '--title "Evidence Harness ${RELEASE_TAG}"' in workflow_text
     assert workflow_text.count("a GitHub Release already exists") == 2
     assert "gh release create \"$RELEASE_TAG\"" in workflow_text
     assert "--verify-tag" in workflow_text

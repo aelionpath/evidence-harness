@@ -9,7 +9,9 @@ from __future__ import annotations
 import json
 import re
 import stat
+from collections.abc import Iterable
 from datetime import datetime, timezone
+from os import stat_result
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -24,6 +26,7 @@ MAX_FILES = 100
 MAX_TOTAL_BYTES = 4_000_000
 MAX_REVIEWS = 50
 REVIEW_ID_RE = re.compile(r"^[0-9]{8}T[0-9]{12}Z-[a-f0-9]{12}$")
+_REVIEW_RECORD_FILES = ("snapshot.json", "result.json", "handoff.md")
 HASH_RE = re.compile(r"^[a-f0-9]{64}$")
 SENSITIVE_PARTS = {".git", ".ssh", ".aws", ".azure", ".gnupg", "node_modules", ".venv"}
 ASSIGNMENT_RE = re.compile(
@@ -68,28 +71,66 @@ def task_prefix(root: Path, slug: str) -> str:
     return prefix
 
 
-def safe_read(root: Path, relative: str) -> bytes | None:
-    """Bound a regular-file read; never follow a symlink or Windows junction."""
+def _safe_path_stat(root: Path, relative: str) -> tuple[Path, stat_result] | None:
+    """Inspect a rooted path without accepting symlinks or Windows junctions."""
     path = resolve_managed_output_under_root(root, relative)
     current = root.resolve()
-    for part in path.relative_to(current).parts:
+    parts = path.relative_to(current).parts
+    for index, part in enumerate(parts):
         current = current / part
         # lstat's Windows reparse flag also covers junctions on Python 3.11.
         try:
-            attributes = getattr(current.lstat(), "st_file_attributes", 0)
+            info = current.lstat()
         except FileNotFoundError:
-            attributes = 0
-        if current.is_symlink() or attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
+            return None
+        attributes = getattr(info, "st_file_attributes", 0)
+        if stat.S_ISLNK(info.st_mode) or attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
             raise ReviewError("Linked paths cannot be included in a report.")
-    if not path.exists():
+        if index < len(parts) - 1 and not stat.S_ISDIR(info.st_mode):
+            raise ReviewError("A parent of the referenced path is not a directory.")
+    return path, info
+
+
+def _safe_file_stat(root: Path, relative: str) -> tuple[Path, stat_result] | None:
+    entry = _safe_path_stat(root, relative)
+    if entry is None:
         return None
-    if not path.is_file():
+    _, info = entry
+    if not stat.S_ISREG(info.st_mode):
         raise ReviewError("A referenced path is not a regular file.")
-    with path.open("rb") as stream:
-        data = stream.read(MAX_FILE_BYTES + 1)
+    if info.st_size > MAX_FILE_BYTES:
+        raise ReviewError("A referenced file exceeds the 256 KB inspection limit.")
+    return entry
+
+
+def safe_read(root: Path, relative: str) -> bytes | None:
+    """Bound a regular-file read; never follow a symlink or Windows junction."""
+    entry = _safe_file_stat(root, relative)
+    if entry is None:
+        return None
+    path, _ = entry
+    try:
+        with path.open("rb") as stream:
+            data = stream.read(MAX_FILE_BYTES + 1)
+    except FileNotFoundError:
+        return None
     if len(data) > MAX_FILE_BYTES:
         raise ReviewError("A referenced file exceeds the 256 KB inspection limit.")
     return data
+
+
+def latest_write_ns(root: Path, paths: Iterable[str]) -> int | None:
+    """Get the latest write among recognized files within the report's safe bounds."""
+    latest = None
+    for path in paths:
+        try:
+            entry = _safe_file_stat(root, path)
+        except (OSError, ValueError, RuntimeError):
+            continue
+        if entry is not None:
+            modified = entry[1].st_mtime_ns
+            latest = modified if latest is None else max(latest, modified)
+    return latest
 
 
 def source_path(root: Path, relative: str) -> str:
@@ -281,14 +322,27 @@ def inspect_review(root: Path, slug: str, review_id: str) -> dict[str, Any]:
     return base
 
 
-def inspect_reviews(root: Path, slug: str) -> dict[str, Any]:
+def inspect_reviews(
+    root: Path, slug: str, *, latest_only: bool = False, include_write_time: bool = False
+) -> dict[str, Any]:
     prefix = task_prefix(root, slug)
-    path = resolve_managed_output_under_root(root, f"{prefix}/reviews")
-    safe_read(root, f"{prefix}/reviews/.path-check")
-    if not path.exists():
+    location = _safe_path_stat(root, f"{prefix}/reviews")
+    if location is None:
         return {"state": "not_requested", "records": [], "omitted": 0}
-    if not path.is_dir():
+    path, info = location
+    if not stat.S_ISDIR(info.st_mode):
         raise ReviewError("The review record location is not a directory.")
     names = sorted((item.name for item in path.iterdir() if REVIEW_ID_RE.fullmatch(item.name)), reverse=True)
-    records = [inspect_review(root, slug, name) for name in names[:MAX_REVIEWS]]
-    return {"state": records[0]["state"] if records else "not_requested", "records": records, "omitted": max(0, len(names) - MAX_REVIEWS)}
+    limit = 1 if latest_only else MAX_REVIEWS
+    records = [inspect_review(root, slug, name) for name in names[:limit]]
+    result = {
+        "state": records[0]["state"] if records else "not_requested",
+        "records": records,
+        "omitted": max(0, len(names) - limit),
+    }
+    if include_write_time:
+        result["latest_write_ns"] = latest_write_ns(
+            root,
+            (f"{prefix}/reviews/{name}/{file}" for name in names for file in _REVIEW_RECORD_FILES),
+        )
+    return result

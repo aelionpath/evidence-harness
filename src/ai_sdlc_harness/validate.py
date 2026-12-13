@@ -1,4 +1,4 @@
-"""Implementation of ``ai-sdlc validate``."""
+"""Implementation of ``evidence-harness validate``."""
 
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ def _validate_task_slug(slug: str) -> None:
         raise ValueError("Task slug contains an unsafe NUL character.")
     if TASK_SLUG_RE.fullmatch(slug) is None:
         raise ValueError(
-            "Task slug is unsafe. Use the safe slug created by `ai-sdlc task start`."
+            "Task slug is unsafe. Use the safe slug created by `evidence-harness task start`."
         )
 
 
@@ -238,7 +238,7 @@ def _render_report(
             "- [ ] Review generated report presence and copied blocker/warning signals.",
             "- [ ] Review evidence.md and verification.md for recorded implementation and verification evidence.",
             "- [ ] Confirm unresolved TODOs, risks, or follow-up work are acceptable for human review.",
-            "- [ ] Run `ai-sdlc verify` separately to review repository integrity.",
+            "- [ ] Run `evidence-harness verify` separately to review repository integrity.",
             "",
             "## Disclaimer",
             "",
@@ -263,7 +263,7 @@ def run_validate(
         or not (harness_root / "manifest.json").is_file()
     ):
         return 1, [
-            "AI SDLC Harness is not initialized. Run `ai-sdlc init` from the project root."
+            "Evidence Harness is not initialized. Run `evidence-harness init` from the project root."
         ]
 
     try:
@@ -275,7 +275,7 @@ def run_validate(
     task_target = resolve_under_root(root, task_dir)
     if not task_target.is_dir():
         return 1, [
-            f"Task folder does not exist: {task_dir.as_posix()}. Run `ai-sdlc task start` first."
+            f"Task folder does not exist: {task_dir.as_posix()}. Run `evidence-harness task start` first."
         ]
 
     validation_report_path = _report_path(task_slug)

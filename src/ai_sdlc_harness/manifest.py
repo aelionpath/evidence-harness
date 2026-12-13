@@ -16,9 +16,11 @@ from .constants import (
     FUTURE_INTEGRITY_NOTE,
     HARNESS_VERSION,
     HASHED_MANAGED_FILE_PATHS,
+    LEGACY_ADAPTER_ARTIFACT_PATHS,
     MANAGED_FILE_PATHS,
     MANIFEST_MANAGED_TASK_FILENAMES,
     PROTECTED_MANAGED_FILE_PATHS,
+    TASK_ARTIFACT_FILENAMES,
     TASK_GENERATED_DIRNAME,
     TASK_SLUG_PATTERN,
     TEMPLATE_VERSION,
@@ -146,6 +148,17 @@ class ManifestV2:
 MainManifest = Union[ManifestV1, ManifestV2]
 
 
+def is_human_owned_task_source(path_text: str) -> bool:
+    """Return whether a manifest path names an editable task source."""
+    path = PurePosixPath(path_text)
+    return (
+        len(path.parts) == 4
+        and path.parts[:2] == (".harness", "tasks")
+        and TASK_SLUG_RE.fullmatch(path.parts[2]) is not None
+        and path.name in TASK_ARTIFACT_FILENAMES
+    )
+
+
 def is_task_artifact_path(managed_path: str | PurePosixPath) -> bool:
     path = PurePosixPath(str(managed_path).replace("\\", "/"))
     direct_task_artifact = (
@@ -173,7 +186,7 @@ def is_adapter_artifact_path(managed_path: str | PurePosixPath) -> bool:
     """Return whether ``managed_path`` is one exact supported adapter skill."""
 
     path = PurePosixPath(str(managed_path).replace("\\", "/"))
-    return path in ADAPTER_ARTIFACT_PATHS
+    return path in ADAPTER_ARTIFACT_PATHS or path in LEGACY_ADAPTER_ARTIFACT_PATHS
 
 
 def parse_manifest_json(text: str) -> MainManifest:

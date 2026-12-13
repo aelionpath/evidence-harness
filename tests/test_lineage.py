@@ -25,6 +25,7 @@ from ai_sdlc_harness.lineage import (
     InspectedProvenanceState,
     LineageResolutionResult,
     LineageValidationError,
+    StalenessCause,
     build_provenance_record,
     capture_dependencies,
     decide_freshness,
@@ -187,7 +188,7 @@ def test_closed_definitions_match_context_registry_order_and_metadata():
         "preflight",
         "test-contract",
     )
-    assert {definition.producer_version for definition in definitions} == {1}
+    assert tuple(definition.producer_version for definition in definitions) == (2, 1, 2, 2)
 
 
 def test_resolved_output_paths_and_rerun_commands_are_exact():
@@ -200,10 +201,10 @@ def test_resolved_output_paths_and_rerun_commands_are_exact():
         f".harness/tasks/{SLUG}/test-contract-review.md",
     )
     assert tuple(definition.rerun_command for definition in definitions) == (
-        f"ai-sdlc spec --task {SLUG}",
-        f"ai-sdlc spec --task {SLUG}",
-        f"ai-sdlc preflight --task {SLUG}",
-        f"ai-sdlc test-contract --task {SLUG}",
+        f"evidence-harness spec --task {SLUG}",
+        f"evidence-harness spec --task {SLUG}",
+        f"evidence-harness preflight --task {SLUG}",
+        f"evidence-harness test-contract --task {SLUG}",
     )
     assert lineage_definitions_for_task(SLUG) == definitions
 
@@ -438,7 +439,7 @@ def test_build_provenance_record_rejects_invalid_output_hash(digest):
     [
         ("output_path", ".harness/tasks/lineage-task/other.md", "output path"),
         ("producer_command", "other", "producer command"),
-        ("producer_version", 2, "producer version"),
+        ("producer_version", 1, "producer version"),
         ("task_slug", "other-task", "task slug"),
     ],
 )
@@ -590,7 +591,7 @@ def test_manifest_wide_validator_accepts_exact_validation_provenance(project_tmp
     assert validate_manifest_provenance(with_provenance) is with_provenance
     assert validate_manifest_lineage_provenance(with_provenance) is with_provenance
     assert record.producer_command == "validate"
-    assert record.producer_version == 1
+    assert record.producer_version == 2
     assert tuple(item.dependency_path for item in record.dependencies) == tuple(
         sorted(path.as_posix() for path in validation_dependency_paths(SLUG))
     )
@@ -1744,7 +1745,7 @@ def test_decision_performs_no_filesystem_access(monkeypatch):
 
 def test_freshness_precedence_unsafe_over_stale_and_mismatch_over_indeterminate():
     expected, record = _record("spec")
-    version_changed = replace(record, producer_version=2)
+    version_changed = replace(record, producer_version=1)
     inspected = _matching_inspected(
         expected,
         record,
@@ -1912,7 +1913,7 @@ def test_resolver_uninitialized_fallback_preserves_physical_absence(
             "lineage_repository_uninitialized",
             FindingLevel.BLOCKER,
             ".harness",
-            "AI SDLC Harness is not initialized; run `ai-sdlc init` from the "
+            "Evidence Harness is not initialized; run `evidence-harness init` from the "
             "project root.",
         ),
     )
@@ -2054,7 +2055,7 @@ def test_resolver_empty_v2_warns_only_for_present_output(project_tmp):
             f".harness/tasks/{SLUG}/spec.md",
             "Present derived output has no Lineage provenance and remains "
             f"unknown: .harness/tasks/{SLUG}/spec.md; rerun "
-            f"`ai-sdlc spec --task {SLUG}`.",
+            f"`evidence-harness spec --task {SLUG}`.",
         ),
     )
 
@@ -2144,14 +2145,17 @@ def test_manifest_semantic_helper_allows_old_producer_version(project_tmp):
     )
     assert isinstance(manifest, ManifestV2)
     old_record = replace(
-        manifest.generated_artifact_provenance[0],
-        producer_version=2,
+        next(
+            record for record in manifest.generated_artifact_provenance
+            if record.producer_command == "preflight"
+        ),
+        producer_version=1,
     )
     old_manifest = replace(
         manifest,
-        generated_artifact_provenance=(
-            old_record,
-            *manifest.generated_artifact_provenance[1:],
+        generated_artifact_provenance=tuple(
+            old_record if record.output_path == old_record.output_path else record
+            for record in manifest.generated_artifact_provenance
         ),
     )
     persist_manifest_model(project_tmp, old_manifest)
@@ -2159,13 +2163,16 @@ def test_manifest_semantic_helper_allows_old_producer_version(project_tmp):
     result = resolve_derived_freshness(project_tmp, SLUG)
 
     assert validate_manifest_lineage_provenance(old_manifest) is old_manifest
-    changed_id = next(
-        definition.registry_id
-        for definition in lineage_definitions_for_task(SLUG)
-        if definition.output_path == old_record.output_path
-    )
-    assert result.derived_freshness[changed_id] == FreshnessState.STALE
+    assert result.derived_freshness["preflight"] == FreshnessState.STALE
+    assert result.preflight_stale_causes == (StalenessCause.PRODUCER_REVISION_CHANGED,)
     assert result.blockers == ()
+
+    source = project_tmp / ".harness" / "tasks" / SLUG / "acceptance.md"
+    source.write_bytes(source.read_bytes() + b"\nAdd an acceptance criterion.\n")
+    assert resolve_derived_freshness(project_tmp, SLUG).preflight_stale_causes == (
+        StalenessCause.TRACKED_INPUTS_CHANGED,
+        StalenessCause.PRODUCER_REVISION_CHANGED,
+    )
 
 
 def test_trusted_resolution_is_independent_per_output(project_tmp):
@@ -2200,6 +2207,7 @@ def test_shared_source_and_direct_preflight_changes_have_bounded_staleness(
         "preflight": FreshnessState.STALE,
         "test_contract_review": FreshnessState.FRESH,
     }
+    assert shared_result.preflight_stale_causes == (StalenessCause.TRACKED_INPUTS_CHANGED,)
 
     shared_source.write_bytes(
         shared_source.read_bytes().removesuffix(b"\nchanged")
@@ -2215,6 +2223,7 @@ def test_shared_source_and_direct_preflight_changes_have_bounded_staleness(
         "preflight": FreshnessState.STALE,
         "test_contract_review": FreshnessState.FRESH,
     }
+    assert direct_result.preflight_stale_causes == (StalenessCause.TRACKED_INPUTS_CHANGED,)
 
 
 def test_repository_observation_change_stales_only_observers(project_tmp):

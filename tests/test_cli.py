@@ -14,13 +14,14 @@ from ai_sdlc_harness.cli import main
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_ai_sdlc_help_works(capsys):
+def test_evidence_harness_help_works(capsys):
     with pytest.raises(SystemExit) as excinfo:
         main(["--help"])
     output = capsys.readouterr().out
 
     assert excinfo.value.code == 0
-    assert "ai-sdlc" in output
+    assert output.startswith("usage: evidence-harness ")
+    assert "Evidence Harness" in output
     assert "deterministic repo-local control" in output
     assert "init" in output
     assert "status" in output
@@ -55,7 +56,17 @@ def test_status_help_exposes_explicit_task_and_json_modes(capsys):
     assert excinfo.value.code == 0
     assert "--task" in output
     assert "--json" in output
+    assert "--schema-version" in output
     assert "read-only" in output
+
+
+@pytest.mark.parametrize("version_args", [("--schema-version", "2"), ("--json", "--schema-version", "3")])
+def test_status_rejects_invalid_schema_requests(version_args, capsys):
+    with pytest.raises(SystemExit) as excinfo:
+        main(["status", *version_args])
+
+    assert excinfo.value.code == 2
+    assert "--schema-version" in capsys.readouterr().err
 
 
 def test_adapter_install_help_exposes_ids_dry_run_and_force(capsys):
@@ -77,7 +88,7 @@ def test_bare_adapter_command_returns_help(capsys):
 
     output = capsys.readouterr().out
     assert "adapter" in output
-    assert "ai-sdlc" in output
+    assert "evidence-harness" in output
 
 
 def test_python_module_help_works():
@@ -93,7 +104,7 @@ def test_python_module_help_works():
     )
 
     assert result.returncode == 0
-    assert "ai-sdlc" in result.stdout
+    assert "evidence-harness" in result.stdout
     assert "init" in result.stdout
     assert "adapter" in result.stdout
     assert "preflight" in result.stdout
@@ -118,12 +129,15 @@ def test_python_module_version_reports_release_version():
     )
 
     assert result.returncode == 0
-    assert result.stdout.strip() == "ai-sdlc 1.1.0"
+    assert result.stdout.strip() == "evidence-harness 1.2.0"
 
 
 def test_console_entry_point_is_configured():
     data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 
-    assert data["project"]["scripts"]["ai-sdlc"] == "ai_sdlc_harness.cli:main"
+    assert data["project"]["scripts"] == {
+        "evidence-harness": "ai_sdlc_harness.cli:main",
+        "ai-sdlc": "ai_sdlc_harness.cli:legacy_main",
+    }
     assert data["project"]["requires-python"] == ">=3.11"
     assert "PyYAML>=6,<7" in data["project"]["dependencies"]

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
 
+from .closeout import DEVELOPER_RESULT_RE, closeout_decision_warning, task_revision
 from .constants import (
     AGENT_WORKSET_FILENAME,
     EVIDENCE_REPORT_FILENAME,
@@ -48,10 +49,10 @@ from .manifest import (
     load_manifest_model,
 )
 from .requirements import RequirementsReadResult, parse_requirements_text
+from .task_guidance import TEST_CONTRACT_FILENAME, TODO_RE, has_unresolved_todos, test_contract_plan_text
 
 
 TASK_SLUG_RE = re.compile(TASK_SLUG_PATTERN)
-TODO_RE = re.compile(r"\b(?:todo|tbd|fixme)\b", re.IGNORECASE)
 FINDING_LINE_RE = re.compile(
     r"^\s*-\s*(blocker|warning|info):\s+(.+?)\s*$",
     re.IGNORECASE,
@@ -61,9 +62,31 @@ TEST_COMMAND_RE = re.compile(
     re.IGNORECASE,
 )
 TEST_RESULT_RE = re.compile(
-    r"\b(test result|tests? passed|tests? failed|passed in|failed in|exit code|return code|returncode|successfully ran)\b",
+    r"\b(tests? passed|tests? failed|passed in|failed in|[1-9]\d* (?:passed|failed)|"
+    r"(?:exit code|return code|returncode)\s*[:=]?\s*-?\d+|successfully ran)\b",
     re.IGNORECASE,
 )
+_FAILED_CHECK_RE = re.compile(
+    r"\b(?:[1-9]\d* (?:tests? )?failed|(?<!\d )tests? failed|failed in|"
+    r"(?:no|0) tests? passed|(?:exit code|return code|returncode)\s*[:=]?\s*-?[1-9]\d*)\b",
+    re.IGNORECASE,
+)
+_NO_FAILURES_RE = re.compile(r"\b(?:no|0)\s+(?:tests?\s+)?failed\b", re.IGNORECASE)
+_UNOBSERVED_CHECK_RE = re.compile(
+    r"\b(?:not run|not yet run|did not run|not executed|to be run|would run|will run|should run)\b"
+    r"|^[\s>*`-]*(?:plan(?:ned)?|expect(?:ed)?|pending|unknown|run|execute|confirm|verify|ensure|if|when|once)\b",
+    re.IGNORECASE,
+)
+_UNRESOLVED_CHECK_RE = re.compile(
+    r"\b(?:not run|not yet run|did not run|not executed|[1-9]\d* skipped|(?<!\d )skipped|unknown)\b"
+    r"|^[\s>*`-]*pending\b",
+    re.IGNORECASE,
+)
+UNRESOLVED_CHECK_WARNING = (
+    "some verification checks were not run, were skipped, have an unknown result, or are pending."
+)
+_MANUAL_OBSERVATION_RE = re.compile(r"\b(?:observed|verified|confirmed|reproduced)\s+\S", re.IGNORECASE)
+_RECORD_HEADING_RE = re.compile(r"^\s*(#{1,6})\s+(.+?)\s*#*\s*$")
 
 _GENERATED_DEPENDENCY_NAMES = (
     PREFLIGHT_FILENAME,
@@ -85,7 +108,7 @@ _FIXED_INFO_MESSAGES = (
     "validate does not call AI models.",
     "validate does not enforce packs.",
 )
-VALIDATION_PRODUCER_VERSION = 1
+VALIDATION_PRODUCER_VERSION = 2
 
 
 class ValidationInspectionError(ValueError):
@@ -390,7 +413,7 @@ def _validate_task_slug(task_slug: str) -> None:
         raise ValidationInspectionError("task slug must not be empty")
     if "\x00" in task_slug or TASK_SLUG_RE.fullmatch(task_slug) is None:
         raise ValidationInspectionError(
-            "task slug is unsafe; use the safe slug created by `ai-sdlc task start`"
+            "task slug is unsafe; use the safe slug created by `evidence-harness task start`"
         )
 
 
@@ -469,7 +492,7 @@ def validation_provenance_definition_for_task(
             RepositoryObservationDefinition(path.as_posix(), predicate.value)
             for path, predicate in validation_observation_definitions(task_slug)
         ),
-        rerun_command=f"ai-sdlc validate --task {task_slug}",
+        rerun_command=f"evidence-harness validate --task {task_slug}",
     )
 
 
@@ -960,7 +983,9 @@ def _artifact_status(dependency: CapturedValidationDependency) -> ArtifactStatus
         filename = f"{TASK_GENERATED_DIRNAME}/{AGENT_WORKSET_FILENAME}"
     if dependency.state is ValidationDependencyState.PRESENT:
         assert dependency.decoded_text is not None
-        state = _readiness_state(dependency.decoded_text)
+        text = dependency.decoded_text
+        readiness_text = test_contract_plan_text(text) if filename == TEST_CONTRACT_FILENAME else text
+        state = _readiness_state(readiness_text)
         return ArtifactStatus(
             filename,
             dependency.path,
@@ -968,7 +993,7 @@ def _artifact_status(dependency: CapturedValidationDependency) -> ArtifactStatus
             True,
             state,
             state,
-            dependency.decoded_text,
+            text,
         )
     if dependency.state is ValidationDependencyState.MISSING:
         return ArtifactStatus(
@@ -995,26 +1020,77 @@ def _artifact_status(dependency: CapturedValidationDependency) -> ArtifactStatus
     )
 
 
-def _verification_command_status(verification: ArtifactStatus) -> str:
-    if not verification.readable:
-        return "missing"
-    return "present" if TEST_COMMAND_RE.search(verification.text) else "missing"
+@dataclass(frozen=True)
+class VerificationRecords:
+    check_status: str
+    result_status: str
+    failed: bool
+    unresolved: bool
 
 
-def _test_result_status(
-    evidence: ArtifactStatus, verification: ArtifactStatus
-) -> str:
-    text = "\n".join(
-        item.text for item in (evidence, verification) if item.readable
+def inspect_verification_records(
+    verification: str, evidence: str, *, revision: str | None = None
+) -> VerificationRecords:
+    """Identify recorded checks, observed results and failures from bounded Markdown markers."""
+    has_check = has_result = failed = unresolved = False
+    current_checks: set[str] = set()
+    earlier_checks: set[str] = set()
+    for document, is_verification in ((verification, True), (evidence, False)):
+        ignored_level = None
+        omissions = False
+        tracks_unresolved = is_verification
+        manual = False
+        for line in document.splitlines():
+            heading_match = _RECORD_HEADING_RE.match(line)
+            if heading_match:
+                level = len(heading_match[1])
+                if ignored_level is not None and level > ignored_level:
+                    continue
+                heading = heading_match[2].strip().casefold()
+                manual = heading in {"manual review notes", "manual verification", "review notes"}
+                omissions = heading.startswith(("not run", "commands not run"))
+                tracks_unresolved = manual or heading in {
+                    "commands and checks run", "tests and checks run", "results", "verification results"
+                } or (level == 1 and is_verification)
+                ignored_level = level if (
+                    omissions or heading.startswith(("planned ", "expected "))
+                    or heading in {"commands and tests to run", "commands and tests to run later", "test intent"}
+                ) else None
+                continue
+            if TODO_RE.search(line):
+                continue
+            if is_verification and ignored_level is None and (result := DEVELOPER_RESULT_RE.fullmatch(line.strip())):
+                outcome, check, recorded_revision = result.groups()
+                has_check = has_result = True
+                if revision is not None and recorded_revision != revision:
+                    earlier_checks.add(check.casefold())
+                    continue
+                current_checks.add(check.casefold())
+                failed |= outcome == "failed"
+                unresolved |= outcome == "skipped"
+                continue
+            if omissions or (ignored_level is None and tracks_unresolved):
+                unresolved |= bool(_UNRESOLVED_CHECK_RE.search(line))
+            if ignored_level is not None or _UNOBSERVED_CHECK_RE.search(line):
+                continue
+            manual_observation = manual and bool(_MANUAL_OBSERVATION_RE.search(line))
+            has_check |= manual_observation or bool(TEST_COMMAND_RE.search(line))
+            outcome_text = _NO_FAILURES_RE.sub("", line)
+            has_result |= manual_observation or bool(TEST_RESULT_RE.search(outcome_text))
+            failed |= bool(_FAILED_CHECK_RE.search(outcome_text))
+    return VerificationRecords(
+        "present" if has_check else "missing",
+        "present" if has_result else "missing",
+        failed,
+        unresolved or bool(earlier_checks - current_checks),
     )
-    return "present" if TEST_RESULT_RE.search(text) else "missing"
 
 
 def _todo_sources(task_artifacts: tuple[ArtifactStatus, ...]) -> tuple[str, ...]:
     return tuple(
         item.filename
         for item in task_artifacts
-        if item.readable and TODO_RE.search(item.text)
+        if item.readable and has_unresolved_todos(item.filename, item.text)
     )
 
 
@@ -1219,8 +1295,10 @@ def inspect_validation_snapshot(
     by_task_name = {item.filename: item for item in task_artifacts}
     evidence = by_task_name["evidence.md"]
     verification = by_task_name["verification.md"]
-    verification_command = _verification_command_status(verification)
-    test_result_evidence = _test_result_status(evidence, verification)
+    revision = task_revision(snapshot.task_slug, {item.filename: item.text for item in task_artifacts})
+    verification_records = inspect_verification_records(verification.text, evidence.text, revision=revision)
+    verification_command = verification_records.check_status
+    test_result_evidence = verification_records.result_status
     todo_sources = _todo_sources(task_artifacts)
     report_findings = _report_findings(generated_reports)
     requirements_dependency = snapshot.dependencies[
@@ -1275,6 +1353,12 @@ def inspect_validation_snapshot(
         findings.append(Finding("warning", "no verification command recorded."))
     if test_result_evidence == "missing":
         findings.append(Finding("warning", "no test result evidence recorded."))
+    if verification_records.failed:
+        findings.append(Finding("warning", "a recorded verification check failed and requires review."))
+    if verification_records.unresolved:
+        findings.append(Finding("warning", UNRESOLVED_CHECK_WARNING))
+    if decision_warning := closeout_decision_warning(by_task_name["task.md"].text, revision):
+        findings.append(Finding("warning", decision_warning))
     if not _observation_result(
         snapshot.repository_observations,
         ".github/workflows",

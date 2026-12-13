@@ -1,4 +1,4 @@
-"""Implementation of ``ai-sdlc preflight``."""
+"""Implementation of ``evidence-harness preflight``."""
 
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ from .manifest import (
     replace_managed_and_provenance_records,
     sha256_file,
 )
+from .task_guidance import TEST_CONTRACT_FILENAME, test_contract_plan_text
 
 
 TASK_SLUG_RE = re.compile(TASK_SLUG_PATTERN)
@@ -79,7 +80,7 @@ def _validate_task_slug(slug: str) -> None:
     if "\x00" in slug:
         raise ValueError("Task slug contains an unsafe NUL character.")
     if TASK_SLUG_RE.fullmatch(slug) is None:
-        raise ValueError("Task slug is unsafe. Use the safe slug created by `ai-sdlc task start`.")
+        raise ValueError("Task slug is unsafe. Use the safe slug created by `evidence-harness task start`.")
 
 
 def _load_manifest_entries(root: Path) -> dict[str, dict[str, Any]]:
@@ -296,6 +297,8 @@ def _artifact_readiness(
                 )
             )
             continue
+        if filename == TEST_CONTRACT_FILENAME:
+            text = test_contract_plan_text(text)
         state = _readiness_state(text)
         message = "usable content present" if state == "ready" else state.replace("-", " ")
         readiness.append(
@@ -355,7 +358,7 @@ def _artifact_issue_findings(readiness: list[ArtifactReadiness]) -> list[Finding
             findings.append(Finding("blocker", f"{item.filename} is missing."))
         elif not item.readable:
             findings.append(Finding("blocker", f"{item.filename} is unreadable."))
-        elif item.state != "ready":
+        elif item.state != "ready" and item.filename not in {"evidence.md", "verification.md"}:
             findings.append(Finding("warning", f"{item.filename} is {item.message}."))
     return findings
 
@@ -369,7 +372,6 @@ def _findings(signals: dict[str, Any], readiness: list[ArtifactReadiness]) -> li
     architecture = by_name.get("architecture-notes.md")
     coupling = by_name.get("coupling-notes.md")
     test_contract = by_name.get("test-contract.md")
-    verification = by_name.get("verification.md")
 
     if task and task.readable:
         boundary_state = _section_state(task.text, ("Implementation Boundary", "Scope"))
@@ -437,17 +439,6 @@ def _findings(signals: dict[str, Any], readiness: list[ArtifactReadiness]) -> li
         if not (_ready(desired_state) or _ready(regression_state) or _ready(edge_state)):
             findings.append(Finding("warning", "test intent is missing or still TODO."))
 
-    if verification and verification.readable:
-        commands_state = _section_state(
-            verification.text,
-            ("Commands And Checks Run", "Commands And Tests To Run", "Commands And Tests To Run Later", "Verification Commands"),
-        )
-        results_state = _section_state(verification.text, ("Results", "Verification Results"))
-        if not _ready(commands_state):
-            findings.append(Finding("warning", "no verification commands or checks are recorded as run."))
-        if not _ready(results_state):
-            findings.append(Finding("warning", "verification results are not recorded yet."))
-
     if not signals.get("detected_test_frameworks"):
         findings.append(
             Finding("warning", "no recognized test-framework signal detected.")
@@ -479,10 +470,6 @@ def _recommended_actions(findings: list[Finding]) -> list[str]:
         actions.append("Record whether the task touches security or privacy-sensitive surfaces, or mark not applicable.")
     if any("test intent" in finding.message for finding in warnings):
         actions.append("Record planned test and verification intent in test-contract.md before implementation.")
-    if any("verification commands" in finding.message for finding in warnings):
-        actions.append("After implementation, record the commands and checks actually run in verification.md.")
-    if any("verification results" in finding.message for finding in warnings):
-        actions.append("Record verification results after implementation, or note not run and why.")
     if not actions:
         actions.append("Review the task artifacts and proceed with bounded implementation planning.")
     return actions
@@ -581,10 +568,11 @@ def _render_report(
         _readiness_line(by_name.get("test-contract.md"), "Desired behavior tests", ("Desired Behavior Tests", "Test Intent")),
         _readiness_line(by_name.get("test-contract.md"), "Regression tests", ("Regression Tests",)),
         _readiness_line(by_name.get("test-contract.md"), "Negative and edge cases", ("Negative And Edge Cases",)),
+        "- Record checks run and observed results after implementation.",
         _readiness_line(
             by_name.get("verification.md"),
             "Verification commands",
-            ("Commands And Checks Run", "Commands And Tests To Run", "Commands And Tests To Run Later", "Verification Commands"),
+            ("Commands And Checks Run", "Verification Commands"),
         ),
         _readiness_line(by_name.get("verification.md"), "Verification results", ("Results", "Verification Results")),
         "",
@@ -656,7 +644,7 @@ def _summarize(findings: list[Finding]) -> str:
 def run_preflight(root: Path, task_slug: str, *, dry_run: bool = False, force: bool = False) -> tuple[int, list[str]]:
     harness_root = root / ".harness"
     if not harness_root.is_dir() or not (harness_root / "config.yaml").is_file() or not (harness_root / "manifest.json").is_file():
-        return 1, ["AI SDLC Harness is not initialized. Run `ai-sdlc init` from the project root."]
+        return 1, ["Evidence Harness is not initialized. Run `evidence-harness init` from the project root."]
 
     try:
         _validate_task_slug(task_slug)
@@ -666,7 +654,7 @@ def run_preflight(root: Path, task_slug: str, *, dry_run: bool = False, force: b
     task_dir = _task_dir_path(task_slug)
     task_target = resolve_under_root(root, task_dir)
     if not task_target.is_dir():
-        return 1, [f"Task folder does not exist: {task_dir.as_posix()}. Run `ai-sdlc task start` first."]
+        return 1, [f"Task folder does not exist: {task_dir.as_posix()}. Run `evidence-harness task start` first."]
 
     preflight_path = _preflight_path(task_slug)
     try:

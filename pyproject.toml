@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ai-sdlc-harness"
-version = "1.1.0"
-description = "A deterministic repo-local control layer for bounded AI-assisted software changes."
+version = "1.2.0"
+description = "Task and evidence tracing for AI-assisted development."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
@@ -36,15 +36,16 @@ test = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/aelionpath/ai-sdlc-harness"
-Repository = "https://github.com/aelionpath/ai-sdlc-harness"
-Documentation = "https://github.com/aelionpath/ai-sdlc-harness/tree/main/docs"
-Issues = "https://github.com/aelionpath/ai-sdlc-harness/issues"
-Changelog = "https://github.com/aelionpath/ai-sdlc-harness/releases"
-Security = "https://github.com/aelionpath/ai-sdlc-harness/security/policy"
+Homepage = "https://github.com/aelionpath/evidence-harness"
+Repository = "https://github.com/aelionpath/evidence-harness"
+Documentation = "https://github.com/aelionpath/evidence-harness/tree/main/docs"
+Issues = "https://github.com/aelionpath/evidence-harness/issues"
+Changelog = "https://github.com/aelionpath/evidence-harness/releases"
+Security = "https://github.com/aelionpath/evidence-harness/security/policy"
 
 [project.scripts]
-ai-sdlc = "ai_sdlc_harness.cli:main"
+evidence-harness = "ai_sdlc_harness.cli:main"
+ai-sdlc = "ai_sdlc_harness.cli:legacy_main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

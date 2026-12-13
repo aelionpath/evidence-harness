@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
@@ -20,6 +22,7 @@ from ai_sdlc_harness.context import (
     parse_context_manifest_yaml,
     render_context_manifest_yaml,
 )
+from ai_sdlc_harness.evidence import run_evidence
 from ai_sdlc_harness.files import sha256_bytes
 from ai_sdlc_harness.generate import (
     GenerationPreparation,
@@ -34,6 +37,7 @@ from ai_sdlc_harness.generate import (
 from ai_sdlc_harness.init import init_project
 from ai_sdlc_harness.manifest import write_manifest
 from ai_sdlc_harness.preflight import run_preflight
+from ai_sdlc_harness.review import inspect_reviews, prepare_review
 from ai_sdlc_harness.spec import run_spec
 from ai_sdlc_harness.status import status_project
 from ai_sdlc_harness.task import start_task
@@ -247,7 +251,7 @@ def test_generate_fails_before_init(project_tmp):
     code, messages = run_generate(project_tmp, "missing-task")
 
     assert code == 1
-    assert "Run `ai-sdlc init`" in messages[0]
+    assert "Run `evidence-harness init`" in messages[0]
 
 
 def test_generate_fails_if_task_does_not_exist(project_tmp):
@@ -737,7 +741,7 @@ def test_nonfresh_optional_derived_artifact_is_excluded_but_generation_succeeds(
     assert not spec_read_attempted
     assert "UNIQUE DERIVED BODY" not in text
     assert f"`{expected_code}`" in text
-    assert f"rerun `ai-sdlc spec --task {slug}`" in text
+    assert f"rerun `evidence-harness spec --task {slug}`" in text
 
 
 def test_advisory_budget_warning_and_malformed_budget_continue(project_tmp):
@@ -1000,6 +1004,73 @@ def test_generate_does_not_overwrite_task_inputs_or_global_agent_files(project_t
     assert _context_manifest_path(project_tmp, slug).is_file()
 
 
+def test_workset_uses_roles_with_local_git_identity_and_preserves_historical_records(project_tmp):
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("Git is unavailable for the local configuration fixture")
+    fictional_name = "Morgan Sample"
+    root = project_tmp / f"{fictional_name} workspace"
+    root.mkdir()
+    subprocess.run([git, "init", "--quiet"], cwd=root, check=True, capture_output=True)
+    subprocess.run(
+        [git, "config", "--local", "user.name", fictional_name], cwd=root, check=True, capture_output=True
+    )
+    git_config = root / ".git" / "config"
+    assert fictional_name.encode("utf-8") in git_config.read_bytes()
+
+    slug = _start_sample_task(root)
+    contract = _task_path(root, slug, "test-contract.md")
+    plan = contract.read_text(encoding="utf-8")
+    assert "Use developer for a manual smoke test or local browser suite" in plan
+    assert fictional_name not in plan
+    contract.write_text(
+        plan.replace(
+            "## Desired Behavior Tests\n",
+            "## Desired Behavior Tests\n\n- The developer runs the manual smoke test and local browser suite.\n",
+        ),
+        encoding="utf-8",
+    )
+
+    code, messages = run_generate(root, slug)
+    assert code == 0, messages
+    workset_path = _workset_path(root, slug)
+    initial_workset = workset_path.read_text(encoding="utf-8")
+    assert "The developer runs the manual smoke test and local browser suite." in initial_workset
+    assert "Use developer for implementation and developer-owned checks" in initial_workset
+    assert "Use reviewer for separate review and requester for decisions" in initial_workset
+    assert fictional_name not in initial_workset
+
+    historical_quote = f"> {fictional_name} observed the browser smoke test pass."
+    _task_path(root, slug, "evidence.md").write_text(
+        f"# Evidence\n\n## Final Evidence\n\n{historical_quote}\n", encoding="utf-8"
+    )
+    assert run_evidence(root, slug)[0] == 0
+    (root / "app.py").write_text("result = 42\n", encoding="utf-8")
+    assert prepare_review(root, slug, ["app.py"])[0] == 0
+    review_path = root / inspect_reviews(root, slug)["records"][0]["path"]
+    result = review_path / "result.json"
+    review = json.loads(result.read_text(encoding="utf-8"))
+    review["reviewer"]["name"] = fictional_name
+    review.update(verdict="no_findings", summary="Recorded a review of the browser smoke test.")
+    result.write_text(json.dumps(review), encoding="utf-8")
+    tracked = [
+        *(_task_path(root, slug, filename) for filename in TASK_FILES),
+        _task_path(root, slug, "evidence-report.md"),
+        *(path for path in review_path.iterdir() if path.is_file()),
+        git_config,
+    ]
+    before = {path: path.read_bytes() for path in tracked}
+
+    code, messages = run_generate(root, slug)
+    assert code == 0, messages
+    workset = workset_path.read_text(encoding="utf-8")
+    ownership = workset.split("## Ownership\n\n", 1)[1].split("\n## ", 1)[0]
+    assert historical_quote in workset
+    assert fictional_name not in ownership
+    assert {path: path.read_bytes() for path in tracked} == before
+    assert verify_project(root)[0] == 0
+
+
 def test_generate_dry_run_writes_nothing_and_preserves_manifest(project_tmp):
     slug = _start_sample_task(project_tmp)
     _fill_task_inputs(project_tmp, slug)
@@ -1075,7 +1146,7 @@ def test_changed_workset_is_persisted_before_manifest_hash_is_recorded(
     assert second_entry["sha256"] != first_hash
     assert verify_project(project_tmp) == (
         0,
-        ["AI SDLC Harness verification passed"],
+        ["Evidence Harness verification passed"],
     )
 
 
@@ -1086,7 +1157,7 @@ def test_verify_passes_immediately_after_successful_generate(project_tmp):
 
     assert verify_project(project_tmp) == (
         0,
-        ["AI SDLC Harness verification passed"],
+        ["Evidence Harness verification passed"],
     )
 
 
@@ -1129,7 +1200,7 @@ def test_verify_does_not_require_workset_for_initialized_task(project_tmp):
     assert not _workset_path(project_tmp, slug).exists()
     assert verify_project(project_tmp) == (
         0,
-        ["AI SDLC Harness verification passed"],
+        ["Evidence Harness verification passed"],
     )
 
 

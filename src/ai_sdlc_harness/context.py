@@ -864,7 +864,7 @@ def _derived_exclusion_finding(
     task_slug: str,
 ) -> ContextFinding:
     producer = _DERIVED_PRODUCERS[entry.entry_id]
-    rerun = f"ai-sdlc {producer} --task {task_slug}"
+    rerun = f"evidence-harness {producer} --task {task_slug}"
     if state == FreshnessState.STALE:
         code = "stale_derived_artifact_excluded"
         message = f"Stale derived artifact was excluded: {entry.path}; rerun `{rerun}`."

@@ -1,4 +1,4 @@
-"""Implementation of ``ai-sdlc status``."""
+"""Implementation of ``evidence-harness status``."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from .manifest import load_manifest
 from .redact import redact_value
 from .workflow import (
     LINEAGE_KEYS,
+    WorkflowActionAuthority,
     WorkflowActionKind,
     WorkflowArtifactState,
     WorkflowFinding,
@@ -34,6 +35,7 @@ from .workflow import (
 
 
 WORKFLOW_STATUS_SCHEMA_VERSION = 1
+WORKFLOW_AUTHORITY_SCHEMA_VERSION = 2
 
 
 def _load_yaml(path: Path) -> Any:
@@ -152,7 +154,7 @@ def _render_findings(findings: tuple[WorkflowFinding, ...]) -> list[str]:
 def render_workflow_status(state: WorkflowState) -> list[str]:
     """Render compact, developer-first status text."""
 
-    messages = ["AI SDLC Harness", f"initialized: {'yes' if state.initialized else 'no'}"]
+    messages = ["Evidence Harness", f"initialized: {'yes' if state.initialized else 'no'}"]
     if state.selected_task is not None:
         messages.extend(
             (
@@ -212,6 +214,8 @@ def render_workflow_status(state: WorkflowState) -> list[str]:
         for action in state.next_actions:
             if action.kind is WorkflowActionKind.COMMAND:
                 messages.append(f"  {action.command}")
+            elif action.authority is WorkflowActionAuthority.WORK_WITHIN_EXISTING_AUTHORIZATION:
+                messages.append(f"  Work within existing authorization: {action.text}")
             else:
                 messages.append(f"  {action.text}")
     return messages
@@ -221,24 +225,25 @@ def _artifact_value(value: WorkflowArtifactState | None) -> str | None:
     return value.value if value is not None else None
 
 
-def workflow_status_document(state: WorkflowState) -> dict[str, Any]:
+def workflow_status_document(
+    state: WorkflowState, *, schema_version: int = WORKFLOW_STATUS_SCHEMA_VERSION
+) -> dict[str, Any]:
     """Return the bounded deterministic adapter-facing status document."""
 
-    return {
-        "workflow_status_schema_version": WORKFLOW_STATUS_SCHEMA_VERSION,
+    actions = []
+    for action in state.next_actions:
+        item = {"kind": action.kind.value, "text": action.text, "command": action.command}
+        if schema_version == WORKFLOW_AUTHORITY_SCHEMA_VERSION:
+            item["authority"] = action.authority.value if action.authority else None
+        actions.append(item)
+    document = {
+        "workflow_status_schema_version": schema_version,
         "initialized": state.initialized,
         "available_tasks": list(state.available_tasks),
         "selected_task": state.selected_task,
         "phase": state.phase.value,
         "outcome": state.outcome.value,
-        "next_actions": [
-            {
-                "kind": action.kind.value,
-                "text": action.text,
-                "command": action.command,
-            }
-            for action in state.next_actions
-        ],
+        "next_actions": actions,
         "lineage": {
             key: (
                 state.lineage_freshness[key].value
@@ -271,21 +276,36 @@ def workflow_status_document(state: WorkflowState) -> dict[str, Any]:
             for finding in state.findings
         ],
     }
+    if (
+        schema_version == WORKFLOW_AUTHORITY_SCHEMA_VERSION
+        and state.closeout_revision is not None
+        and state.selected_task is not None
+        and state.integrity_clean is not False
+    ):
+        task_dir = PurePosixPath(HARNESS_DIR) / "tasks" / state.selected_task
+        document["closeout"] = {
+            "task_revision": state.closeout_revision,
+            "test_plan": (task_dir / "test-contract.md").as_posix(),
+            "verification": (task_dir / "verification.md").as_posix(),
+            "review_decision": (task_dir / "task.md").as_posix(),
+            "evidence_report": (task_dir / EVIDENCE_REPORT_FILENAME).as_posix(),
+        }
+    return document
 
 
-def render_workflow_json(state: WorkflowState) -> str:
+def render_workflow_json(state: WorkflowState, *, schema_version: int = WORKFLOW_STATUS_SCHEMA_VERSION) -> str:
     return json.dumps(
-        workflow_status_document(state),
+        workflow_status_document(state, schema_version=schema_version),
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
     )
 
 
-def _error_json(error: WorkflowResolutionError) -> str:
+def _error_json(error: WorkflowResolutionError, schema_version: int) -> str:
     return json.dumps(
         {
-            "workflow_status_schema_version": WORKFLOW_STATUS_SCHEMA_VERSION,
+            "workflow_status_schema_version": schema_version,
             "error": {"code": error.code, "message": error.message},
         },
         ensure_ascii=False,
@@ -299,6 +319,7 @@ def status_project(
     task_slug: str | None = None,
     *,
     json_output: bool = False,
+    schema_version: int = WORKFLOW_STATUS_SCHEMA_VERSION,
 ) -> tuple[int, list[str]]:
     """Resolve and render status without modifying repository state."""
 
@@ -306,11 +327,11 @@ def status_project(
         state = resolve_workflow_state(root, task_slug)
     except WorkflowResolutionError as exc:
         if json_output:
-            return 2, [_error_json(exc)]
-        return 2, ["AI SDLC Harness", f"error: {exc.message}"]
+            return 2, [_error_json(exc, schema_version)]
+        return 2, ["Evidence Harness", f"error: {exc.message}"]
 
     if json_output:
-        return 0, [render_workflow_json(state)]
+        return 0, [render_workflow_json(state, schema_version=schema_version)]
     rendered = render_workflow_status(state)
     legacy = _legacy_summary(root, state)
     if not legacy:

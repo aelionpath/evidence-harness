@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing reviewed release tag, for example v1.0.0
+        description: Existing reviewed release tag, for example v1.2.0
         required: true
         type: string
 
@@ -27,7 +27,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$GITHUB_REPOSITORY" = "aelionpath/ai-sdlc-harness"
+          test "$GITHUB_REPOSITORY" = "aelionpath/evidence-harness"
           if [[ ! "$RELEASE_TAG" =~ ^v[0-9][0-9A-Za-z.+-]{0,63}$ ]]; then
             echo "release tag must have a safe v<PEP440-version> shape" >&2
             exit 1
@@ -167,17 +167,28 @@ jobs:
           python -m venv "$RUNNER_TEMP/wheel-venv"
           "$RUNNER_TEMP/wheel-venv/bin/python" -m pip install "$wheel"
           mkdir "$RUNNER_TEMP/wheel-smoke"
+          test "$("$RUNNER_TEMP/wheel-venv/bin/evidence-harness" --version)" = "evidence-harness ${PROJECT_VERSION}"
+          "$RUNNER_TEMP/wheel-venv/bin/evidence-harness" --help >/dev/null
           test "$("$RUNNER_TEMP/wheel-venv/bin/ai-sdlc" --version)" = "ai-sdlc ${PROJECT_VERSION}"
           "$RUNNER_TEMP/wheel-venv/bin/ai-sdlc" --help >/dev/null
           (
             cd "$RUNNER_TEMP/wheel-smoke"
-            "$RUNNER_TEMP/wheel-venv/bin/ai-sdlc" init
+            "$RUNNER_TEMP/wheel-venv/bin/evidence-harness" init
+            "$RUNNER_TEMP/wheel-venv/bin/ai-sdlc" verify
           )
 
           python -m venv "$RUNNER_TEMP/sdist-venv"
           "$RUNNER_TEMP/sdist-venv/bin/python" -m pip install "$sdist"
+          mkdir "$RUNNER_TEMP/sdist-smoke"
+          test "$("$RUNNER_TEMP/sdist-venv/bin/evidence-harness" --version)" = "evidence-harness ${PROJECT_VERSION}"
+          "$RUNNER_TEMP/sdist-venv/bin/evidence-harness" --help >/dev/null
           test "$("$RUNNER_TEMP/sdist-venv/bin/ai-sdlc" --version)" = "ai-sdlc ${PROJECT_VERSION}"
           "$RUNNER_TEMP/sdist-venv/bin/ai-sdlc" --help >/dev/null
+          (
+            cd "$RUNNER_TEMP/sdist-smoke"
+            "$RUNNER_TEMP/sdist-venv/bin/ai-sdlc" init
+            "$RUNNER_TEMP/sdist-venv/bin/evidence-harness" verify
+          )
 
           (
             cd "$DIST_DIR"
@@ -290,32 +301,39 @@ jobs:
         shell: bash
         run: |
           cat > "$RUNNER_TEMP/release-notes.md" <<'EOF'
-          AI SDLC Harness helps reviewers understand what was reported as checked, which code and task requirements were reviewed, and whether that evidence still applies after an edit. This release adds optional separate verification and a read-only local HTML report alongside the existing task workflow.
+          AI SDLC Harness is now **Evidence Harness**. The new name reflects its focus on tracing AI-assisted changes from task intent through verification evidence and review decisions. It helps developers see which checks and decisions still apply after an edit.
+
+          ## What the rename changes
+
+          - The public GitHub repository is now `aelionpath/evidence-harness`.
+          - `evidence-harness` is the primary command. Existing scripts can continue using `ai-sdlc`.
+          - The PyPI distribution stays `ai-sdlc-harness` and Python imports stay `ai_sdlc_harness`. Upgrade the existing package to keep your workspace records.
+          - Repository Agent Skills use the `evidence-harness` name. See the migration instructions below for existing skills.
 
           ## New in this release
 
-          - `ai-sdlc review prepare` creates a handoff and result template tied to the exact contents of explicitly selected code, tests, configuration, and seven task inputs. Give the handoff to a human reviewer or your existing coding tool in a fresh session; a different model is optional.
-          - `ai-sdlc review status` shows whether the recorded review still matches those inputs. Relevant edits mark the record stale and identify changed files. Earlier review records are preserved.
-          - `ai-sdlc report` opens a local read-only report with workflow status, human attention items, reviewer observations, implementation evidence, and bounded source references. Refresh rereads existing records.
-          - Revised documentation explains the review boundary and includes a diagram showing how a review becomes outdated after a relevant change.
-
-          ## Evidence and authority
-
-          Checks distinguish reviewer-reported execution, evidence reviewed without rerunning, and checks not run. Reviewer identity, session separation, and execution remain self-reported. Harness does not launch models, execute checks, or capture command output. A current record means the selected inputs match; it does not mean the work is approved or correct.
-
-          Review scope is explicit. Changes to unselected files, dependencies, or the execution environment are outside the fingerprint. The report is intended for a trusted local workspace, not network hosting or an untrusted-repository sandbox. It has no approval or write controls. Separate verification remains optional and does not change the existing `status` or `validate` outcome.
+          - Stale implementation handoffs point developers to the records they need to refresh. The workflow distinguishes authorized agent work from decisions that need a developer.
+          - The read-only workspace report adds task summary filters, clearer evidence views, and scoped follow-up prompts for review findings.
+          - Generated worksets include conversational closeout guidance for developer-reported checks and acceptance decisions tied to the task revision.
+          - `evidence-harness init` adds `/.harness/` to the repository's `.gitignore` to keep new local task records out of Git.
 
           ## Installation
 
           Python 3.11 or newer is required.
 
           ```text
-          uv tool install ai-sdlc-harness==1.1.0
+          uv tool install ai-sdlc-harness==1.2.0
           ```
 
-          For an existing installation, use `uv tool upgrade ai-sdlc-harness`. Alternatively, use `pipx install ai-sdlc-harness==1.1.0`. Existing repository task templates remain at template version 1.0.0; no automatic task migration is introduced.
+          For an existing installation, use `uv tool upgrade ai-sdlc-harness`. Alternatively, use `pipx install ai-sdlc-harness==1.2.0`. Existing task records and historical evidence are preserved.
 
-          See the [README](https://github.com/aelionpath/ai-sdlc-harness#readme), [Quickstart](https://github.com/aelionpath/ai-sdlc-harness/blob/main/docs/quickstart.md), and [CLI reference](https://github.com/aelionpath/ai-sdlc-harness/blob/main/docs/cli-reference.md). Use [private vulnerability reporting](https://github.com/aelionpath/ai-sdlc-harness/security/advisories/new) for sensitive reports.
+          ## Migrate an installed Agent Skill
+
+          The repository skill ID and folder name are now `evidence-harness`. After upgrading, run `evidence-harness init` in your existing checkout to apply the default Git ignore rule. Then rerun `evidence-harness adapter install` with the agent you use, for example `evidence-harness adapter install codex`. Add `--dry-run` to preview the migration. The installer replaces an unchanged, manifest-managed `ai-sdlc-harness` skill with the renamed skill, updates its manifest entry, and keeps a copy of the prior skill under `.harness/adapter-backups/`.
+
+          If installation reports an unmanaged or locally edited legacy skill, move that `SKILL.md` outside the agent's skills directory to preserve it, then retry. Update any explicit references to the old skill ID or path.
+
+          See the [README](https://github.com/aelionpath/evidence-harness#readme), [Quickstart](https://github.com/aelionpath/evidence-harness/blob/main/docs/quickstart.md), and [CLI reference](https://github.com/aelionpath/evidence-harness/blob/main/docs/cli-reference.md). Use [private vulnerability reporting](https://github.com/aelionpath/evidence-harness/security/advisories/new) for sensitive reports.
 
           SHA-256 checksums for the release wheel and Python source distribution belong in the accompanying `SHA256SUMS`.
           EOF
@@ -334,6 +352,6 @@ jobs:
             "$ARTIFACT_DIR/ai_sdlc_harness-${PROJECT_VERSION}.tar.gz" \
             "$ARTIFACT_DIR/SHA256SUMS" \
             --repo "$GITHUB_REPOSITORY" \
-            --title "AI SDLC Harness ${RELEASE_TAG}" \
+            --title "Evidence Harness ${RELEASE_TAG}" \
             --notes-file "$RUNNER_TEMP/release-notes.md" \
             --verify-tag

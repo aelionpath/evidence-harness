@@ -1,4 +1,4 @@
-"""AI SDLC Harness package."""
+"""Evidence Harness package."""
 
 from .constants import HARNESS_VERSION
 

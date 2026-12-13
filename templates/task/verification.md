@@ -14,4 +14,4 @@ TODO: Record any planned check from test-contract.md that was not run and why.
 
 ## Manual Review Notes
 
-TODO: Record manual review checks actually performed and their observed results.
+TODO: Record manual review checks actually performed and their observed results. Use developer for checks owned by the developer, such as a manual smoke test or local browser suite. Omit personal names from new ownership wording.

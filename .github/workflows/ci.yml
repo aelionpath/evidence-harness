@@ -99,9 +99,12 @@ jobs:
           mkdir "$RUNNER_TEMP/wheel-smoke"
           (
             cd "$RUNNER_TEMP/wheel-smoke"
+            "$RUNNER_TEMP/wheel-venv/bin/evidence-harness" --version
+            "$RUNNER_TEMP/wheel-venv/bin/evidence-harness" --help
             "$RUNNER_TEMP/wheel-venv/bin/ai-sdlc" --version
             "$RUNNER_TEMP/wheel-venv/bin/ai-sdlc" --help
-            "$RUNNER_TEMP/wheel-venv/bin/ai-sdlc" init
+            "$RUNNER_TEMP/wheel-venv/bin/evidence-harness" init
+            "$RUNNER_TEMP/wheel-venv/bin/ai-sdlc" verify
           )
 
           python -m venv "$RUNNER_TEMP/sdist-venv"
@@ -109,8 +112,12 @@ jobs:
           mkdir "$RUNNER_TEMP/sdist-smoke"
           (
             cd "$RUNNER_TEMP/sdist-smoke"
+            "$RUNNER_TEMP/sdist-venv/bin/evidence-harness" --version
+            "$RUNNER_TEMP/sdist-venv/bin/evidence-harness" --help
             "$RUNNER_TEMP/sdist-venv/bin/ai-sdlc" --version
             "$RUNNER_TEMP/sdist-venv/bin/ai-sdlc" --help
+            "$RUNNER_TEMP/sdist-venv/bin/ai-sdlc" init
+            "$RUNNER_TEMP/sdist-venv/bin/evidence-harness" verify
           )
 
   required:

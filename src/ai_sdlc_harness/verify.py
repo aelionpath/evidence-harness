@@ -1,4 +1,4 @@
-"""Implementation of ``ai-sdlc verify``."""
+"""Implementation of ``evidence-harness verify``."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from .constants import (
     EXPECTED_DIRECTORIES,
     KNOWN_PACK_IDS,
     MANAGED_FILE_PATHS,
-    TASK_ARTIFACT_FILENAMES,
     TASK_SLUG_PATTERN,
 )
 from .files import (
@@ -26,6 +25,7 @@ from .lineage import LineageValidationError, validate_manifest_provenance
 from .manifest import (
     ManifestV2,
     is_adapter_artifact_path,
+    is_human_owned_task_source,
     is_task_artifact_path,
     load_manifest_model,
     manifest_to_data,
@@ -34,16 +34,6 @@ from .manifest import (
 
 
 TASK_SLUG_RE = re.compile(TASK_SLUG_PATTERN)
-
-
-def _is_human_owned_task_source(path_text: str) -> bool:
-    path = PurePosixPath(path_text)
-    return (
-        len(path.parts) == 4
-        and path.parts[:2] == (".harness", "tasks")
-        and TASK_SLUG_RE.fullmatch(path.parts[2]) is not None
-        and path.name in TASK_ARTIFACT_FILENAMES
-    )
 
 
 def _is_deferred_human_source_readiness(
@@ -56,7 +46,7 @@ def _is_deferred_human_source_readiness(
 
     return (
         allow_human_source_readiness
-        and _is_human_owned_task_source(path_text)
+        and is_human_owned_task_source(path_text)
         and not target.exists()
     )
 
@@ -106,7 +96,7 @@ def verify_project(
     messages: list[str] = []
     harness_root = root / ".harness"
     if not harness_root.is_dir():
-        return 1, ["AI SDLC Harness is not initialized. Run `ai-sdlc init` from the project root."]
+        return 1, ["Evidence Harness is not initialized. Run `evidence-harness init` from the project root."]
 
     failures: list[str] = []
     unsafe_managed_paths: set[str] = set()
@@ -278,15 +268,15 @@ def verify_project(
                         failures.append(f"could not read {path_text}")
                         continue
                     if (
-                        not _is_human_owned_task_source(path_text)
+                        not is_human_owned_task_source(path_text)
                         and actual_hash != expected_hash
                     ):
                         failures.append(f"hash drift detected for {path_text}")
 
     if failures:
-        messages.append("AI SDLC Harness verification failed")
+        messages.append("Evidence Harness verification failed")
         messages.extend(f"- {failure}" for failure in failures)
         return 1, messages
 
-    messages.append("AI SDLC Harness verification passed")
+    messages.append("Evidence Harness verification passed")
     return 0, messages

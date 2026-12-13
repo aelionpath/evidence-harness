@@ -5,7 +5,7 @@ Created: {{ created_at }}
 
 ## Default Workflow Context
 
-This task uses the AI SDLC Harness default workflow. Optional packs can deepen guidance, but no optional packs are selected by default.
+This task uses the Evidence Harness default workflow. Optional packs can deepen guidance, but no optional packs are selected by default.
 
 A task is a bounded AI-assisted software change that a human wants to implement, review, and verify. Start with rough notes if needed, then refine this file and the other task artifacts before using the generated workset for implementation.
 
@@ -25,4 +25,4 @@ TODO: Note whether the change is expected to stay local or may have cross-cuttin
 
 TODO: Record assumptions that should be confirmed or preserved.
 
-TODO: Record open questions that should be answered before or during implementation.
+TODO: Record open questions that should be answered before or during implementation. Identify decision owners by role, such as requester for a decision owned by the person requesting the work.

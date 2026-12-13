@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
 from typing import Iterable, Mapping
@@ -55,12 +56,18 @@ class LineageValidationError(ValueError):
     """Raised when a record does not match the closed Lineage contract."""
 
 
+class StalenessCause(str, Enum):
+    TRACKED_INPUTS_CHANGED = "tracked_inputs_changed"
+    PRODUCER_REVISION_CHANGED = "producer_revision_changed"
+
+
 @dataclass(frozen=True)
 class LineageResolutionResult:
     """Immutable selector-facing freshness mapping and canonical findings."""
 
     derived_freshness: Mapping[str, FreshnessState]
     findings: tuple[ContextFinding, ...]
+    preflight_stale_causes: tuple[StalenessCause, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.derived_freshness, Mapping):
@@ -350,11 +357,11 @@ _LINEAGE_DEFINITIONS = (
     ProducerOutputDefinition(
         registry_id="spec",
         producer_command="spec",
-        producer_version=1,
+        producer_version=2,
         output_filename=SPEC_FILENAME,
         dependencies=(*_TASK_SOURCE_DEPENDENCIES, _PREFLIGHT_DEPENDENCY),
         repository_observations=(),
-        rerun_command="ai-sdlc spec --task {task_slug}",
+        rerun_command="evidence-harness spec --task {task_slug}",
     ),
     ProducerOutputDefinition(
         registry_id="requirements_projection",
@@ -363,21 +370,21 @@ _LINEAGE_DEFINITIONS = (
         output_filename=REQUIREMENTS_FILENAME,
         dependencies=(*_TASK_SOURCE_DEPENDENCIES, _PREFLIGHT_DEPENDENCY),
         repository_observations=(),
-        rerun_command="ai-sdlc spec --task {task_slug}",
+        rerun_command="evidence-harness spec --task {task_slug}",
     ),
     ProducerOutputDefinition(
         registry_id="preflight",
         producer_command="preflight",
-        producer_version=1,
+        producer_version=2,
         output_filename=PREFLIGHT_FILENAME,
         dependencies=(*_TASK_SOURCE_DEPENDENCIES, _SELECTED_PACKS_DEPENDENCY),
         repository_observations=_PREFLIGHT_OBSERVATIONS,
-        rerun_command="ai-sdlc preflight --task {task_slug}",
+        rerun_command="evidence-harness preflight --task {task_slug}",
     ),
     ProducerOutputDefinition(
         registry_id="test_contract_review",
         producer_command="test-contract",
-        producer_version=1,
+        producer_version=2,
         output_filename=TEST_CONTRACT_REVIEW_FILENAME,
         dependencies=(
             DependencyDefinition("acceptance.md"),
@@ -387,7 +394,7 @@ _LINEAGE_DEFINITIONS = (
             _PREFLIGHT_DEPENDENCY,
         ),
         repository_observations=_TEST_CONTRACT_OBSERVATIONS,
-        rerun_command="ai-sdlc test-contract --task {task_slug}",
+        rerun_command="evidence-harness test-contract --task {task_slug}",
     ),
 )
 
@@ -591,7 +598,7 @@ def resolve_derived_freshness(
                 level=FindingLevel.BLOCKER,
                 path=".harness",
                 message=(
-                    "AI SDLC Harness is not initialized; run `ai-sdlc init` "
+                    "Evidence Harness is not initialized; run `evidence-harness init` "
                     "from the project root."
                 ),
             )
@@ -701,17 +708,17 @@ def resolve_derived_freshness(
         for record in manifest.generated_artifact_provenance
     }
     freshness: dict[str, FreshnessState] = {}
+    preflight_stale_causes: tuple[StalenessCause, ...] = ()
     for definition, inspected in zip(
         definitions,
         inspected_states,
         strict=True,
     ):
         record = provenance_by_output.get(definition.output_path)
-        freshness[definition.registry_id] = decide_freshness(
-            record,
-            inspected,
-            definition,
-        )
+        state, causes = _assess_freshness(record, inspected, definition)
+        freshness[definition.registry_id] = state
+        if definition.registry_id == "preflight":
+            preflight_stale_causes = causes
         if record is None and inspected.output_state == "present":
             findings.append(
                 ContextFinding(
@@ -725,7 +732,7 @@ def resolve_derived_freshness(
                     ),
                 )
             )
-    return LineageResolutionResult(freshness, tuple(findings))
+    return LineageResolutionResult(freshness, tuple(findings), preflight_stale_causes)
 
 
 def decide_freshness(
@@ -735,6 +742,15 @@ def decide_freshness(
 ) -> FreshnessState:
     """Return one deterministic freshness state without filesystem access."""
 
+    state, _ = _assess_freshness(record, inspected, expected)
+    return state
+
+
+def _assess_freshness(
+    record: GeneratedArtifactProvenance | None,
+    inspected: InspectedProvenanceState,
+    expected: ResolvedProducerOutputDefinition,
+) -> tuple[FreshnessState, tuple[StalenessCause, ...]]:
     if not isinstance(expected, ResolvedProducerOutputDefinition):
         raise LineageValidationError(
             "expected definition must use ResolvedProducerOutputDefinition"
@@ -754,23 +770,20 @@ def decide_freshness(
     _validate_inspected_identity(inspected, expected)
 
     if inspected.output_state == "missing":
-        return FreshnessState.MISSING
+        return FreshnessState.MISSING, ()
     if _has_unsafe_state(inspected):
-        return FreshnessState.UNKNOWN
+        return FreshnessState.UNKNOWN, ()
     if inspected.output_state in {"unreadable", "not_regular"}:
-        return FreshnessState.UNKNOWN
+        return FreshnessState.UNKNOWN, ()
     if record is None:
-        return FreshnessState.UNKNOWN
+        return FreshnessState.UNKNOWN, ()
 
     _validate_provenance_identity(
         record,
         expected,
         require_current_producer_version=False,
     )
-    if record.producer_version != expected.producer_version:
-        return FreshnessState.STALE
-
-    definite_mismatch = record.output_sha256 != inspected.output_sha256
+    inputs_changed = False
     indeterminate = False
 
     for recorded, current in zip(
@@ -782,13 +795,13 @@ def decide_freshness(
             indeterminate = True
             continue
         if recorded.dependency_state != current.dependency_state:
-            definite_mismatch = True
+            inputs_changed = True
             continue
         if (
             recorded.dependency_state == "present"
             and recorded.dependency_sha256 != current.dependency_sha256
         ):
-            definite_mismatch = True
+            inputs_changed = True
         elif recorded.dependency_state == "unreadable":
             indeterminate = True
 
@@ -800,13 +813,18 @@ def decide_freshness(
         if current.observation_state == "unavailable":
             indeterminate = True
         elif recorded.result != current.result:
-            definite_mismatch = True
+            inputs_changed = True
 
-    if definite_mismatch:
-        return FreshnessState.STALE
+    causes: list[StalenessCause] = []
+    if inputs_changed:
+        causes.append(StalenessCause.TRACKED_INPUTS_CHANGED)
+    if record.producer_version != expected.producer_version:
+        causes.append(StalenessCause.PRODUCER_REVISION_CHANGED)
+    if causes or record.output_sha256 != inspected.output_sha256:
+        return FreshnessState.STALE, tuple(causes)
     if indeterminate:
-        return FreshnessState.UNKNOWN
-    return FreshnessState.FRESH
+        return FreshnessState.UNKNOWN, ()
+    return FreshnessState.FRESH, ()
 
 
 def build_provenance_record(

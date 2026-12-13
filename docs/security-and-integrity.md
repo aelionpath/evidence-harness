@@ -1,11 +1,12 @@
 # Security And Integrity
 
-AI SDLC Harness implements a small safety baseline for repo-local harness artifacts.
+Evidence Harness implements a small safety baseline for repo-local harness artifacts.
 
 ## Safety Baseline
 
 - Uses `pathlib` based path handling.
 - Restricts workflow-artifact writes to `.harness/` and explicit adapter writes to three repository-scoped `SKILL.md` paths.
+- Adds an ignore rule for `.harness/` during initialization.
 - Rejects absolute managed-output paths.
 - Rejects path traversal.
 - Never modifies existing root `AGENTS.md`, `CLAUDE.md`, or `GEMINI.md`.
@@ -30,7 +31,7 @@ These files are manifest-managed at the repo level:
 
 ## Task Artifacts And Generated Outputs
 
-Task artifacts created by `ai-sdlc task start` are manifest-managed and hashed:
+Task artifacts created by `evidence-harness task start` are manifest-managed and hashed:
 
 ```text
 .harness/tasks/<task-slug>/task.md
@@ -82,17 +83,19 @@ Commands may report missing or hash-drifted manifest-managed task artifacts that
 
 ## Adapter Skills And Root Agent Files
 
-Explicit `ai-sdlc adapter install` writes only these manifest-managed repository Agent Skills:
+Explicit `evidence-harness adapter install` writes only these manifest-managed repository Agent Skills:
 
 ```text
-.agents/skills/ai-sdlc-harness/SKILL.md
-.claude/skills/ai-sdlc-harness/SKILL.md
-.gemini/skills/ai-sdlc-harness/SKILL.md
+.agents/skills/evidence-harness/SKILL.md
+.claude/skills/evidence-harness/SKILL.md
+.gemini/skills/evidence-harness/SKILL.md
 ```
+
+All three adapters use the `evidence-harness` skill ID. The manifest records the path and hash of each installed skill.
 
 Existing unmanaged files at those paths block installation and are not adopted or overwritten. The command surface does not modify root `AGENTS.md`, `CLAUDE.md`, or `GEMINI.md`.
 
-`ai-sdlc init --agent ...` records the requested adapter choice in harness state, but it does not install adapters and does not write root agent instruction files.
+`evidence-harness init --agent ...` records the requested adapter choice in harness state, but it does not install adapters and does not write root agent instruction files.
 
 ## Integrity Limits
 

@@ -1,6 +1,6 @@
 # Harness Flow
 
-AI SDLC Harness is a repo-native control scaffold for AI-assisted software delivery. It records task boundaries, expectations, workset context, evidence, and review readiness signals as files in the repository.
+Evidence Harness is a repo-native control scaffold for AI-assisted software delivery. It records task boundaries, expectations, workset context, evidence, and review readiness signals as files in the repository.
 
 After initialization and task creation, `status` resolves the current phase and routes the implemented workflow:
 
@@ -35,7 +35,7 @@ select relevant code, tests, and configuration
 
 The reviewer distinguishes checks reported as executed from existing evidence merely reviewed and checks not run. Harness does not launch the session, run checks, or authenticate the declarations. `report` provides a read-only local view with explicit refresh; it never advances the task. Neither a current review nor `COMPLETE` grants approval.
 
-See the [separate-review walkthrough](quickstart.md#optional-review-the-candidate-in-a-fresh-session) for commands and the explicit scope limits.
+See the [separate-review reference](cli-reference.md#optional-separate-verification) for commands and scope limits.
 
 ## Task Model
 
@@ -62,14 +62,14 @@ The source-of-truth model is intentionally simple:
 - Manifest-managed files are tracked for integrity.
 - If generated output is stale or wrong, update the source task artifacts and rerun the relevant command.
 
-`requirements.yaml` is an advisory structured requirements projection. It is generated from source task artifacts and is not the authoritative requirements file. Do not edit it as the source of truth; edit task artifacts and rerun `ai-sdlc spec`.
+`requirements.yaml` is an advisory structured requirements projection. It is generated from source task artifacts and is not the authoritative requirements file. Do not edit it as the source of truth; edit task artifacts and rerun `evidence-harness spec`.
 
 ## Command Flow
 
 ### 1. Initialize
 
 ```bash
-ai-sdlc init
+evidence-harness init
 ```
 
 Reads:
@@ -84,13 +84,14 @@ Writes:
 - `.harness/generated/agent-instructions.md`
 - `.harness/packs/selected.yaml`
 - `.harness/tasks/`
+- `.gitignore` when the Harness ignore rule is missing
 
 `init` is non-destructive by default. It creates the repo-local harness directory and records that no optional packs are selected by default. It does not install adapters and does not modify root `AGENTS.md`, `CLAUDE.md`, or `GEMINI.md`.
 
 ### 2. Start A Task
 
 ```bash
-ai-sdlc task start "Describe the task"
+evidence-harness task start "Describe the task"
 ```
 
 Reads:
@@ -108,7 +109,7 @@ The task title is converted into a safe slug. Existing unmanaged task files are 
 ### 3. Run Preflight
 
 ```bash
-ai-sdlc preflight --task <task-slug>
+evidence-harness preflight --task <task-slug>
 ```
 
 Reads:
@@ -127,7 +128,7 @@ Preflight is a task-readiness report before implementation. It checks basic repo
 ### 4. Generate Spec
 
 ```bash
-ai-sdlc spec --task <task-slug>
+evidence-harness spec --task <task-slug>
 ```
 
 Reads:
@@ -148,7 +149,7 @@ The command records blocker, warning, and info signals when task sections are mi
 ### 5. Review Test Contract
 
 ```bash
-ai-sdlc test-contract --task <task-slug>
+evidence-harness test-contract --task <task-slug>
 ```
 
 Reads:
@@ -168,7 +169,7 @@ This report checks whether the task has usable acceptance and planned test inten
 ### 6. Generate The Workset
 
 ```bash
-ai-sdlc generate --task <task-slug>
+evidence-harness generate --task <task-slug>
 ```
 
 Reads:
@@ -204,7 +205,7 @@ Useful evidence includes what changed, why it changed, files touched, requiremen
 ### 8. Summarize Evidence
 
 ```bash
-ai-sdlc evidence --task <task-slug>
+evidence-harness evidence --task <task-slug>
 ```
 
 Reads:
@@ -225,7 +226,7 @@ The evidence report summarizes recorded evidence as review readiness signals. It
 ### 9. Validate Workflow Signals
 
 ```bash
-ai-sdlc validate --task <task-slug>
+evidence-harness validate --task <task-slug>
 ```
 
 Reads:
@@ -245,7 +246,7 @@ Writes:
 ### 10. Inspect Status
 
 ```bash
-ai-sdlc status --task <task-slug>
+evidence-harness status --task <task-slug>
 ```
 
 Reads:
@@ -266,7 +267,7 @@ For an agent-driven task, `NEXT` normally permits the agent to perform the bound
 ### 11. Verify Integrity
 
 ```bash
-ai-sdlc verify
+evidence-harness verify
 ```
 
 Reads:
