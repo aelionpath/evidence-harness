@@ -404,8 +404,8 @@ def test_public_ci_matrix_permissions_and_pinned_actions_are_fail_closed():
         {"os": "ubuntu-24.04", "python-version": "3.14"},
         {"os": "windows-2022", "python-version": "3.11"},
         {"os": "windows-2022", "python-version": "3.14"},
-        {"os": "macos-14", "python-version": "3.11"},
-        {"os": "macos-14", "python-version": "3.14"},
+        {"os": "macos-15", "python-version": "3.11"},
+        {"os": "macos-15", "python-version": "3.14"},
     ]
 
     pinned_actions = re.findall(r"^\s*uses:\s*(\S+)", workflow_text, flags=re.MULTILINE)

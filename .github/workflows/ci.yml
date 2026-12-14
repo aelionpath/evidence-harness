@@ -29,9 +29,9 @@ jobs:
             python-version: "3.11"
           - os: windows-2022
             python-version: "3.14"
-          - os: macos-14
+          - os: macos-15
             python-version: "3.11"
-          - os: macos-14
+          - os: macos-15
             python-version: "3.14"
     steps:
       - name: Check out the public repository
